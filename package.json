@@ -1,0 +1,25 @@
+{
+  "name": "3d-studio-prototype",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "three": "^0.180.0",
+    "three-mesh-bvh": "^0.9.1",
+    "xatlas-three": "^0.2.1",
+    "xatlasjs": "^0.2.0"
+  },
+  "devDependencies": {
+    "vite": "^6.3.5"
+  },
+  "type": "module"
+}

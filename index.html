@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>3D Studio – Editor Prototype</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">3D Studio <span>editor prototype</span></div>
+    <div class="group">
+      <label class="btn" title="Open a GLB, glTF or OBJ file">Open model
+        <input id="file-input" type="file" accept=".glb,.gltf,.obj" hidden />
+      </label>
+      <select id="demo-select" title="Load a built-in test model">
+        <option value="">Demo models…</option>
+        <option value="chair1">Chair (~12k triangles)</option>
+        <option value="chair4">Chair, dense (~98k triangles)</option>
+        <option value="knot200">Stress test (200k triangles)</option>
+        <option value="knot1m">Stress test (1M triangles)</option>
+      </select>
+    </div>
+    <div class="group">
+      <button id="btn-unwrap" class="primary">Auto-unwrap</button>
+      <button id="btn-repack" title="Repack the existing UV islands">Repack</button>
+    </div>
+    <div class="group">
+      <button id="btn-undo" title="Undo (Ctrl+Z)">Undo</button>
+      <button id="btn-export" title="Download as GLB with one material per Material ID">Export GLB</button>
+    </div>
+    <div class="stats" id="stats"></div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel left">
+      <section>
+        <h2>Material IDs</h2>
+        <ul id="slot-list" class="slot-list"></ul>
+        <div class="row">
+          <button id="btn-add-slot">+ New ID</button>
+          <button id="btn-assign" class="primary" title="Assign the selected faces to the active Material ID">Assign selection</button>
+        </div>
+        <div class="row">
+          <button id="btn-auto-island" title="Give every UV island its own Material ID">One ID per island</button>
+        </div>
+      </section>
+      <section>
+        <h2>Selection</h2>
+        <div class="seg" id="sel-mode">
+          <button data-mode="face">Face</button>
+          <button data-mode="element" class="on">Element</button>
+          <button data-mode="island">UV island</button>
+        </div>
+        <p class="hint">Click to select · Shift+click adds · Ctrl+click removes</p>
+        <div class="row wrap">
+          <button id="btn-grow">Grow</button>
+          <button id="btn-select-slot">Select active ID</button>
+          <button id="btn-select-all">All</button>
+          <button id="btn-clear">Clear</button>
+        </div>
+        <div id="sel-info" class="muted"></div>
+      </section>
+    </aside>
+
+    <section class="viewport-wrap">
+      <canvas id="viewport"></canvas>
+      <div class="view-modes seg" id="view-mode">
+        <button data-view="pbr" class="on">Materials</button>
+        <button data-view="checker">Checker</button>
+        <button data-view="ids">Material IDs</button>
+      </div>
+      <label class="wire-toggle"><input type="checkbox" id="wire" /> Wireframe</label>
+      <div id="busy" class="busy hidden"><div class="spinner"></div><div id="busy-text">Working…</div></div>
+      <div id="toast" class="toast hidden"></div>
+    </section>
+
+    <section class="uv-wrap">
+      <div class="uv-head">
+        <h2>UV editor</h2>
+        <div class="row">
+          <button id="btn-rot" title="Rotate selection 90°">⟳ 90°</button>
+          <button id="btn-scale-up" title="Scale selection up 10%">＋</button>
+          <button id="btn-scale-down" title="Scale selection down 10%">－</button>
+          <button id="btn-uv-reset" title="Reset UV view">Fit</button>
+        </div>
+      </div>
+      <div class="uv-canvas-wrap"><canvas id="uv-canvas"></canvas></div>
+      <p class="hint">Click an island to select it · drag a selection to move · wheel to zoom · Alt+drag to pan</p>
+    </section>
+
+    <aside class="panel right">
+      <section>
+        <h2>Library</h2>
+        <p class="hint" id="lib-target"></p>
+        <div id="library" class="library"></div>
+        <label class="btn small block" title="Drop or pick exported Substance maps: *_BaseColor, *_Roughness, *_Metallic, *_Normal">Import texture set…
+          <input id="texset-input" type="file" accept="image/*" multiple hidden />
+        </label>
+      </section>
+      <section id="mat-props">
+        <h2>Material</h2>
+        <div id="mat-name" class="muted"></div>
+        <label>Color <input type="color" id="p-color" /></label>
+        <label>Roughness <input type="range" id="p-rough" min="0" max="1" step="0.01" /></label>
+        <label>Metalness <input type="range" id="p-metal" min="0" max="1" step="0.01" /></label>
+        <label>Tiling <input type="range" id="p-tiling" min="0.25" max="12" step="0.25" /></label>
+        <p class="hint">Edits change the library material, so every ID using it updates.</p>
+      </section>
+    </aside>
+  </main>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
