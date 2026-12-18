@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import createXAtlasModule from '../public/xatlas32/xatlas.mjs';
 import { runAtlas } from '../src/unwrap/xatlas-core.js';
+import { splitParts, joinParts, chartAreaCap } from '../src/unwrap/parallel.js';
+import { Worker } from 'node:worker_threads';
 
 const tris = +(process.argv[2] || 200000);
 const radial = tris >= 800000 ? 200 : 100;
@@ -13,18 +15,67 @@ g = mergeVertices(g);
 const index = new Uint32Array(g.index.array), positions = g.attributes.position.array, normals = g.attributes.normal.array;
 console.log('triangles', index.length / 3, 'vertices', positions.length / 3);
 
-const M = await createXAtlasModule({ onAtlasProgress: () => {} });
+import { readFileSync } from 'node:fs';
+const wasmModule = await WebAssembly.compile(readFileSync(new URL('../public/xatlas32/xatlas.wasm', import.meta.url)));
+const M = await createXAtlasModule({
+  onAtlasProgress: () => {},
+  instantiateWasm: (imports, done) => { WebAssembly.instantiate(wasmModule, imports).then((i) => done(i, wasmModule)); return {}; },
+});
+// Options (environment variables):
+//   PRESET=1000      chart cap in triangles (0 = no cap)
+//   PARTS=4          unwrap this many parts in parallel, then repack into one atlas (1 = single pass)
+const trisPerChart = +(process.env.PRESET ?? 1000);
+const PARTS = +(process.env.PARTS ?? 1);
+const maxChartArea = chartAreaCap(index, positions, trisPerChart);
+const packOptions = JSON.parse(process.env.PACK || '{}');
+const chartExtra = JSON.parse(process.env.CHARTX || '{}');
+
 const t0 = performance.now();
-// CHART='{"trisPerChart":1000}' style JSON overrides the chart options
-const opts = JSON.parse(process.env.CHART || '{"trisPerChart":1000}');
-const res = runAtlas(M, [{ index, positions, normals }], opts);
+let outIndex, outXref, outUV, partTimes = [], packMs = 0;
+if (PARTS <= 1) {
+  const r = runAtlas(M, [{ index, positions, normals }], { maxChartArea, ...chartExtra }, packOptions).meshes[0];
+  outIndex = r.index; outXref = r.xref; outUV = r.uv;
+} else {
+  const parts = splitParts(index, positions, normals, PARTS);
+  const workers = parts.map(() => new Worker(new URL('./bench-worker.mjs', import.meta.url), { workerData: { wasmModule } }));
+  const results = await Promise.all(parts.map((part, i) => new Promise((resolve) => {
+    workers[i].once('message', ({ res, ms }) => { partTimes.push(Math.round(ms)); resolve(res.meshes[0]); });
+    workers[i].postMessage({ meshes: [{ index: part.index, positions: part.positions, normals: part.normals }], chartOptions: { maxChartArea, ...chartExtra } });
+  })));
+  workers.forEach((w) => w.terminate());
+  const joined = joinParts(parts, results, positions, normals, index.length / 3);
+  const tp = performance.now();
+  const r = runAtlas(M, [{ index: joined.index, positions: joined.positions, normals: joined.normals, uvs: joined.uv }], { useInputMeshUvs: true }, packOptions).meshes[0];
+  packMs = performance.now() - tp;
+  outIndex = r.index; outUV = r.uv;
+  outXref = new Uint32Array(r.xref.length);
+  for (let i = 0; i < r.xref.length; i++) outXref[i] = joined.xref[r.xref[i]];
+}
 const ms = performance.now() - t0;
-const r = res.meshes[0];
-// validate: same triangle count, every output triangle maps back to the input triangle, UVs in 0..1
+const r = { index: outIndex, xref: outXref, uv: outUV };
 let bad = 0, outside = 0;
 for (let t = 0; t < index.length / 3; t++) for (let k = 0; k < 3; k++) if (r.xref[r.index[t * 3 + k]] !== index[t * 3 + k]) bad++;
 for (const v of r.uv) if (v < -1e-4 || v > 1.0001) outside++;
-console.log(`unwrap ${(ms / 1000).toFixed(1)} s · out verts ${r.xref.length} · index count match ${r.index.length === index.length} · mismatched corners ${bad} · UVs outside 0..1 ${outside}`);
+console.log(`preset ${trisPerChart} · parts ${PARTS} · unwrap ${(ms / 1000).toFixed(1)} s${PARTS > 1 ? ` (parts ${partTimes.map((x) => (x / 1000).toFixed(1)).join('/')} s, final pack ${(packMs / 1000).toFixed(1)} s)` : ''} · out verts ${r.xref.length} · index match ${r.index.length === index.length} · mismatched corners ${bad} · UVs outside 0..1 ${outside}`);
+// islands = connected components over output vertex ids
+{
+  const parent = new Int32Array(r.xref.length).map((_, i) => i);
+  const find = (x) => { while (parent[x] !== x) x = parent[x] = parent[parent[x]]; return x; };
+  for (let t = 0; t < r.index.length; t += 3) { const a = find(r.index[t]); parent[find(r.index[t + 1])] = a; parent[find(r.index[t + 2])] = a; }
+  const roots = new Set(); for (let t = 0; t < r.index.length; t += 3) roots.add(find(r.index[t]));
+  // how compact are islands? sum of island UV areas vs sum of island bounding-box areas
+  const box = new Map(), area = new Map();
+  for (let t = 0; t < r.index.length; t += 3) {
+    const root = find(r.index[t]);
+    let b = box.get(root); if (!b) { b = [Infinity, Infinity, -Infinity, -Infinity]; box.set(root, b); area.set(root, 0); }
+    for (let k = 0; k < 3; k++) { const u = r.uv[r.index[t + k] * 2], v = r.uv[r.index[t + k] * 2 + 1]; b[0] = Math.min(b[0], u); b[1] = Math.min(b[1], v); b[2] = Math.max(b[2], u); b[3] = Math.max(b[3], v); }
+    const p = r.index[t] * 2, q = r.index[t + 1] * 2, w = r.index[t + 2] * 2;
+    area.set(root, area.get(root) + Math.abs((r.uv[q] - r.uv[p]) * (r.uv[w + 1] - r.uv[p + 1]) - (r.uv[w] - r.uv[p]) * (r.uv[q + 1] - r.uv[p + 1])) / 2);
+  }
+  let boxSum = 0, areaSum = 0;
+  for (const [k, b] of box) { boxSum += (b[2] - b[0]) * (b[3] - b[1]); areaSum += area.get(k); }
+  console.log(`islands ${roots.size} · islands fill ${(100 * areaSum / boxSum).toFixed(0)}% of their bounding boxes · bounding boxes cover ${(100 * boxSum).toFixed(0)}% of the atlas`);
+}
 
 // Shape stretch: for each triangle, the ratio of the largest to smallest scaling between
 // its 3D shape and its UV shape (1 = perfect, a square stays a square). "bad" = ratio > 2.

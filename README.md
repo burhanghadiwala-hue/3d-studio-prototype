@@ -45,20 +45,23 @@ Measured in a headless cloud container using software rendering and a single CPU
 The main findings:
 
 1. **xatlas.js 0.2 has a 16-bit index limit.** Meshes over 65,535 vertices were silently corrupted. **Fixed:** the prototype now uses our own xatlas build (`native/`, MIT licence) with 32-bit indices, so models of any size unwrap in one piece with no chunk seams. Rebuild it with `npm run build:wasm` (needs the Emscripten SDK).
-2. **Smooth, dense surfaces are the slow case.** Unwrap time grows with chart size, so the editor offers chart-size presets. Each preset caps a chart's area at roughly N triangles' worth. Measured on the 200k smooth test mesh in Node (single core):
+2. **Dense models are unwrapped in parallel.** Models over 40k triangles are split into one spatial part per CPU core (up to 8). The parts are unwrapped at the same time on a pool of Web Workers, then one fast final pass packs every island into a single atlas, keeping texture resolution even across parts. Two things made this work:
+   - **Chart-size presets** cap each chart at roughly N triangles' worth of area. Unwrap time grows with chart size, so this keeps it close to linear.
+   - **One shared compiled WebAssembly module.** Without it, each worker warmed up its own copy and four workers ran barely faster than one.
 
-   | Preset | Time | Charts | Notes |
+   Measured in the browser on this 4-core cloud machine (software rendering), Balanced preset:
+
+   | Model | Triangles | Before (1 core) | Now (4 cores) |
    | --- | --- | --- | --- |
-   | No cap | 228 s | fewest | Too slow for dense smooth meshes |
-   | Fewer seams (4,000) | 99 s | about 50 | Best for texture painting |
-   | Balanced (1,000, default) | 35 s | about 300 | 46 s in the browser |
-   | 1M triangles, Balanced | 117 s | | Correct, one piece |
+   | Dense chair | 98k | 5.9 s | 3.6 s |
+   | Smooth torus knot | 200k | 45.6 s | 8.3 s |
+   | Smooth torus knot | 1M | 117 s (Node) | 35.7 s |
 
-   Shape distortion is under 0.1% of triangles in every preset, so smaller charts are not worse UVs. They just mean more seams, which looks patchy in the checker view. Next: split work across several workers and repack the results into one atlas.
+   Every result is checked: same triangle order and Material IDs, UVs inside 0–1, under 0.1% of triangles distorted. Laptops with 8+ cores should be faster still. Known limit: on thin tube-like shapes, small charts become thin arcs that pack loosely (the 1M knot uses about 11% of the texture). Use "Fewer seams" for those, which gives about 43% on the 200k knot.
 3. **Unwelded imports break everything.** Meshes stored without shared vertices made unwrapping hang and turned every triangle into its own island. The importer now welds vertices on load.
 4. **Drawing the UV layout must be batched.** Drawing every edge as one canvas path took 28 s for 98k triangles; drawing in batches of 512 takes 0.17 s.
 
-Benchmark the unwrapper without a browser: `npm run bench -- 200000`. It checks triangle order, UV range and shape distortion.
+Benchmark the unwrapper without a browser: `npm run bench -- 200000`, with `PARTS=4` for parallel and `PRESET=4000` for chart size. It checks triangle order, UV range, shape distortion and packing.
 
 ## How it works
 

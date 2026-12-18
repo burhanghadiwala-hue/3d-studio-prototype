@@ -1,7 +1,11 @@
 // Runs xatlas off the main thread so the editor stays responsive while unwrapping.
+// Several of these run side by side for big models (see index.js). They all instantiate
+// the SAME compiled WebAssembly.Module sent by the main thread, so the browser optimises
+// the machine code once and every worker shares it.
 import { runAtlas } from './xatlas-core.js';
 
 let modulePromise = null;
+let wasmModule = null;
 let currentId = 0;
 
 function loadModule() {
@@ -10,12 +14,22 @@ function loadModule() {
     modulePromise = import(/* @vite-ignore */ base + 'xatlas.mjs').then((m) => m.default({
       locateFile: (path) => base + path,
       onAtlasProgress: (mode, progress) => self.postMessage({ type: 'progress', id: currentId, mode, progress }),
+      ...(wasmModule && {
+        instantiateWasm: (imports, done) => {
+          WebAssembly.instantiate(wasmModule, imports).then((inst) => done(inst, wasmModule));
+          return {};
+        },
+      }),
     }));
   }
   return modulePromise;
 }
 
 self.onmessage = async (e) => {
+  if (e.data.type === 'init') {
+    wasmModule = e.data.wasmModule;
+    return;
+  }
   const { id, meshes, chartOptions, packOptions } = e.data;
   currentId = id;
   try {

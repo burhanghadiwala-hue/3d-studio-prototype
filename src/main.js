@@ -257,8 +257,8 @@ async function runUnwrap(repack = false) {
       const g = await unwrapper.unwrap(old, {
         repack,
         preset,
-        onProgress: (mode, p) => {
-          $('busy-text').textContent = `${repack ? 'Repacking' : 'Unwrapping'} ${fmt(triCount())} triangles… ${modeName(mode)} ${Math.round(p)}%`;
+        onProgress: (text, f) => {
+          $('busy-text').textContent = `${repack ? 'Repacking' : 'Unwrapping'} ${fmt(triCount())} triangles… ${text} (${Math.round(f * 100)}%)`;
         },
       });
       const ms = performance.now() - t0;
@@ -266,13 +266,13 @@ async function runUnwrap(repack = false) {
       state.geo = g;
       state.lastUnwrapMs = ms;
       rebuildAll();
-      toast(`${repack ? 'Repacked' : 'Unwrapped'} in ${(ms / 1000).toFixed(1)} s · ${countIslands()} UV islands`);
+      const parts = g.userData.unwrapParts > 1 ? ` on ${g.userData.unwrapParts} cores` : '';
+      toast(`${repack ? 'Repacked' : 'Unwrapped'} in ${(ms / 1000).toFixed(1)} s${parts} · ${countIslands()} UV islands`);
     });
   } finally {
     $('btn-cancel').classList.add('hidden');
   }
 }
-const modeName = (m) => (['Adding mesh', 'Computing charts', 'Parameterizing', 'Packing', 'Building output'][m] ?? '');
 
 function countIslands() {
   const seen = new Uint8Array(triCount());
