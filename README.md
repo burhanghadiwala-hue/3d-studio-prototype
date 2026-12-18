@@ -40,16 +40,25 @@ Measured in a headless cloud container using software rendering and a single CPU
 | Demo chair | 11,928 | 1.0 s | Correct, 52 islands |
 | Dense chair | 97,944 | 6.0 s | Correct, 58 islands |
 | Smooth torus knot | 200,000 | 58 s | Correct, 53 islands |
-| Smooth torus knot | 1,000,000 | 245 s (about 4 min) | Correct, 412 islands |
+| Smooth torus knot | 1,000,000 | 245 s (old chunked build) | Correct, 412 islands |
 
 The main findings:
 
 1. **xatlas.js 0.2 has a 16-bit index limit.** Meshes over 65,535 vertices were silently corrupted. **Fixed:** the prototype now uses our own xatlas build (`native/`, MIT licence) with 32-bit indices, so models of any size unwrap in one piece with no chunk seams. Rebuild it with `npm run build:wasm` (needs the Emscripten SDK).
-2. **Smooth, dense surfaces are the slow case.** Time grows with chart size. Capping charts at about 1,000 triangles' worth of area ("Balanced") makes a 200k smooth mesh about 11× faster in Node (228 s down to about 20–35 s) at the cost of more seams. Artists can pick "Fewer seams" instead. Next: run several workers in parallel.
+2. **Smooth, dense surfaces are the slow case.** Unwrap time grows with chart size, so the editor offers chart-size presets. Each preset caps a chart's area at roughly N triangles' worth. Measured on the 200k smooth test mesh in Node (single core):
+
+   | Preset | Time | Charts | Notes |
+   | --- | --- | --- | --- |
+   | No cap | 228 s | fewest | Too slow for dense smooth meshes |
+   | Fewer seams (4,000) | 99 s | about 50 | Best for texture painting |
+   | Balanced (1,000, default) | 35 s | about 300 | 46 s in the browser |
+   | 1M triangles, Balanced | 117 s | | Correct, one piece |
+
+   Shape distortion is under 0.1% of triangles in every preset, so smaller charts are not worse UVs. They just mean more seams, which looks patchy in the checker view. Next: split work across several workers and repack the results into one atlas.
 3. **Unwelded imports break everything.** Meshes stored without shared vertices made unwrapping hang and turned every triangle into its own island. The importer now welds vertices on load.
 4. **Drawing the UV layout must be batched.** Drawing every edge as one canvas path took 28 s for 98k triangles; drawing in batches of 512 takes 0.17 s.
 
-Benchmark the unwrapper without a browser: `npm run bench -- 200000`.
+Benchmark the unwrapper without a browser: `npm run bench -- 200000`. It checks triangle order, UV range and shape distortion.
 
 ## How it works
 
