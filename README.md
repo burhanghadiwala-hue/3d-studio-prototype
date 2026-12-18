@@ -20,7 +20,7 @@ Then open http://localhost:5173. A demo chair loads automatically.
 | Area | Features |
 | --- | --- |
 | Load | GLB / glTF (embedded or Draco/Meshopt compressed) and OBJ files by button or drag-and-drop; built-in demo chair and 200k / 1M triangle stress models |
-| Unwrap | One-click auto-unwrap and pack (xatlas in WebAssembly, in a Web Worker so the UI stays responsive); Repack keeps existing islands and repacks them |
+| Unwrap | One-click auto-unwrap and pack using our own xatlas WebAssembly build (32-bit indices, no vertex limit) in a Web Worker so the UI stays responsive; chart-size presets (fewer seams / balanced / fastest); Cancel; Repack keeps existing islands and repacks them |
 | UV editor | Live UV layout; click an island to select it; drag to move; rotate 90°; scale up and down; zoom and pan |
 | Material IDs | Create, rename and delete IDs; assign selected faces; "One ID per island"; IDs survive unwrapping |
 | Selection | Face, element (connected part) or UV island; Shift adds, Ctrl removes; grow; select by ID |
@@ -42,17 +42,20 @@ Measured in a headless cloud container using software rendering and a single CPU
 | Smooth torus knot | 200,000 | 58 s | Correct, 53 islands |
 | Smooth torus knot | 1,000,000 | 245 s (about 4 min) | Correct, 412 islands |
 
-The four main findings:
+The main findings:
 
-1. **xatlas.js 0.2 has a 16-bit index limit.** Any mesh over 65,535 vertices is silently corrupted. The prototype works around this by splitting big models into chunks of at most 40k vertices, unwrapping them into one shared atlas, and joining them back in the original triangle order. Every triangle's position and Material ID is verified unchanged after unwrapping. **For production, compile our own xatlas WebAssembly build with 32-bit indices.** It is a small change and removes the chunk seams.
-2. **Smooth, dense surfaces are the slow case.** Chart building dominates the time. Mechanical models with hard edges (like the chair) unwrap about 10× faster per triangle than a smooth organic surface. Production should run chunks in parallel across several Web Workers and show a progress bar with cancel.
+1. **xatlas.js 0.2 has a 16-bit index limit.** Meshes over 65,535 vertices were silently corrupted. **Fixed:** the prototype now uses our own xatlas build (`native/`, MIT licence) with 32-bit indices, so models of any size unwrap in one piece with no chunk seams. Rebuild it with `npm run build:wasm` (needs the Emscripten SDK).
+2. **Smooth, dense surfaces are the slow case.** Time grows with chart size. Capping charts at about 1,000 triangles' worth of area ("Balanced") makes a 200k smooth mesh about 11× faster in Node (228 s down to about 20–35 s) at the cost of more seams. Artists can pick "Fewer seams" instead. Next: run several workers in parallel.
 3. **Unwelded imports break everything.** Meshes stored without shared vertices made unwrapping hang and turned every triangle into its own island. The importer now welds vertices on load.
 4. **Drawing the UV layout must be batched.** Drawing every edge as one canvas path took 28 s for 98k triangles; drawing in batches of 512 takes 0.17 s.
+
+Benchmark the unwrapper without a browser: `npm run bench -- 200000`.
 
 ## How it works
 
 - `src/main.js`: editor state, scene, selection, Material IDs, unwrap pipeline, undo, export.
-- `src/geometry.js`: merging imported meshes, welding, demo models, connectivity, and the chunked split and join used for unwrapping.
+- `src/geometry.js`: merging imported meshes, welding, demo models and connectivity.
+- `src/unwrap/`: the unwrap Web Worker and its API; `native/` holds the xatlas C++ source and the WebAssembly build script.
 - `src/uvview.js`: the 2D UV editor canvas.
 - `src/materials.js`: procedural material library and texture-set import.
 

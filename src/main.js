@@ -7,10 +7,10 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
-import { UVUnwrapper } from 'xatlas-three';
+import { Unwrapper, CHART_PRESETS } from './unwrap/index.js';
 
 import { MaterialLibrary, makeCheckerTexture } from './materials.js';
-import { mergeParts, normalizeGeometry, makeChair, makeStressModel, Connectivity, splitForUnwrap, joinUnwrapped } from './geometry.js';
+import { mergeParts, normalizeGeometry, makeChair, makeStressModel, Connectivity } from './geometry.js';
 import { UVView, findTriAtUV } from './uvview.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
@@ -243,60 +243,34 @@ async function loadFile(file) {
 // ---------------------------------------------------------------------------
 // UV unwrapping (xatlas compiled to WebAssembly, running in a Web Worker)
 // ---------------------------------------------------------------------------
-let unwrapper = null;
-let unwrapProgress = null;
-async function getUnwrapper() {
-  if (unwrapper) return unwrapper;
-  const u = new UVUnwrapper({ BufferAttribute: THREE.BufferAttribute });
-  u.useNormals = true;
-  u.chartOptions = { maxIterations: 1, maxCost: 2, normalDeviationWeight: 2, normalSeamWeight: 4,
-    roundnessWeight: 0.01, straightnessWeight: 6, textureSeamWeight: 0.5, fixWinding: false, useInputMeshUvs: false };
-  u.packOptions = { resolution: 2048, padding: 2, bilinear: true, rotateCharts: true, rotateChartsToAxis: true,
-    blockAlign: false, bruteForce: false, createImage: false, maxChartSize: 0, texelsPerUnit: 0 };
-  await u.loadLibrary(
-    (mode, progress) => unwrapProgress?.(mode, progress),
-    new URL('/xatlas/xatlas.wasm', location.href).href,
-    new URL('/xatlas/xatlas.js', location.href).href,
-  );
-  unwrapper = u;
-  return u;
-}
+const unwrapper = new Unwrapper();
 
 async function runUnwrap(repack = false) {
   if (!state.geo) return;
   if (repack && !state.geo.attributes.uv) return toast('Nothing to repack: unwrap first.');
-  await withBusy(repack ? 'Repacking UV islands…' : `Unwrapping ${fmt(triCount())} triangles…`, async () => {
-    const u = await getUnwrapper();
-    const old = state.geo;
-    u.chartOptions.useInputMeshUvs = repack;
-    const t0 = performance.now();
-    let g = null;
-    // Split into chunks small enough for xatlas.js's 16-bit indices; retry smaller if a
-    // chunk grew past the limit after seams were added.
-    for (const maxVerts of [40000, 20000, 8000]) {
-      const chunks = splitForUnwrap(old, maxVerts, repack);
-      const inCounts = chunks.map((c) => c.index.count);
-      unwrapProgress = (mode, p) => {
-        $('busy-text').textContent = `${repack ? 'Repacking' : 'Unwrapping'}${chunks.length > 1 ? ` (${chunks.length} chunks)` : ''}… ${modeName(mode)} ${Math.round(p)}%`;
-      };
-      await u.packAtlas(chunks, 'uv', 'uv2');
-      const ok = chunks.every((c, i) => c.index.count === inCounts[i] && c.attributes.position.count <= 65535);
-      console.log('[unwrap] chunks', chunks.length, 'maxVerts', maxVerts, ok ? 'ok' : 'retry');
-      if (ok) { g = joinUnwrapped(chunks, triCount()); chunks.forEach((c) => c.dispose()); break; }
-      chunks.forEach((c) => c.dispose());
-    }
-    unwrapProgress = null;
-    const ms = performance.now() - t0;
-    console.log('[unwrap] xatlas done', Math.round(ms), 'ms');
-    if (!g) throw new Error('This mesh could not be unwrapped within the unwrapper\'s size limits.');
-    pushUndo({ type: 'geo', geo: old });
-    state.geo = g;
-    state.lastUnwrapMs = ms;
-    const t1 = performance.now();
-    rebuildAll();
-    console.log('[unwrap] rebuild', Math.round(performance.now() - t1), 'ms');
-    toast(`${repack ? 'Repacked' : 'Unwrapped'} in ${(ms / 1000).toFixed(1)} s · ${countIslands()} UV islands`);
-  });
+  const preset = $('unwrap-preset').value;
+  $('btn-cancel').classList.remove('hidden');
+  try {
+    await withBusy(repack ? 'Repacking UV islands…' : `Unwrapping ${fmt(triCount())} triangles…`, async () => {
+      const old = state.geo;
+      const t0 = performance.now();
+      const g = await unwrapper.unwrap(old, {
+        repack,
+        preset,
+        onProgress: (mode, p) => {
+          $('busy-text').textContent = `${repack ? 'Repacking' : 'Unwrapping'} ${fmt(triCount())} triangles… ${modeName(mode)} ${Math.round(p)}%`;
+        },
+      });
+      const ms = performance.now() - t0;
+      pushUndo({ type: 'geo', geo: old });
+      state.geo = g;
+      state.lastUnwrapMs = ms;
+      rebuildAll();
+      toast(`${repack ? 'Repacked' : 'Unwrapped'} in ${(ms / 1000).toFixed(1)} s · ${countIslands()} UV islands`);
+    });
+  } finally {
+    $('btn-cancel').classList.add('hidden');
+  }
 }
 const modeName = (m) => (['Adding mesh', 'Computing charts', 'Parameterizing', 'Packing', 'Building output'][m] ?? '');
 
@@ -660,7 +634,10 @@ async function withBusy(text, fn) {
   $('busy').classList.remove('hidden');
   await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
   try { await fn(); }
-  catch (err) { console.error(err); toast('Error: ' + (err.message || err)); }
+  catch (err) {
+    if (err?.cancelled) toast(err.message);
+    else { console.error(err); toast('Error: ' + (err.message || err)); }
+  }
   finally { $('busy').classList.add('hidden'); }
 }
 
@@ -706,6 +683,10 @@ $('file-input').addEventListener('change', (e) => { const f = e.target.files[0];
 $('demo-select').addEventListener('change', (e) => { if (e.target.value) loadDemo(e.target.value); e.target.value = ''; });
 $('btn-unwrap').addEventListener('click', () => runUnwrap(false));
 $('btn-repack').addEventListener('click', () => runUnwrap(true));
+$('btn-cancel').addEventListener('click', () => unwrapper.cancel());
+for (const [key, p] of Object.entries(CHART_PRESETS)) {
+  $('unwrap-preset').append(new Option(p.label, key, key === 'balanced', key === 'balanced'));
+}
 $('btn-undo').addEventListener('click', undo);
 $('btn-undo').disabled = true;
 $('btn-export').addEventListener('click', exportGLB);

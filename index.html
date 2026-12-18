@@ -23,6 +23,7 @@
     </div>
     <div class="group">
       <button id="btn-unwrap" class="primary">Auto-unwrap</button>
+      <select id="unwrap-preset" title="Chart size: smaller charts unwrap faster on dense, smooth models but add seams"></select>
       <button id="btn-repack" title="Repack the existing UV islands">Repack</button>
     </div>
     <div class="group">
@@ -71,7 +72,7 @@
         <button data-view="ids">Material IDs</button>
       </div>
       <label class="wire-toggle"><input type="checkbox" id="wire" /> Wireframe</label>
-      <div id="busy" class="busy hidden"><div class="spinner"></div><div id="busy-text">Working…</div></div>
+      <div id="busy" class="busy hidden"><div class="spinner"></div><div id="busy-text">Working…</div><button id="btn-cancel" class="hidden">Cancel</button></div>
       <div id="toast" class="toast hidden"></div>
     </section>
 

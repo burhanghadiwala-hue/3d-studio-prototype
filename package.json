@@ -7,16 +7,16 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "dev": "vite --host",
     "build": "vite build",
-    "preview": "vite preview --host"
+    "preview": "vite preview --host",
+    "build:wasm": "bash native/build.sh",
+    "bench": "node test/unwrap-bench.mjs"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
     "three": "^0.180.0",
-    "three-mesh-bvh": "^0.9.1",
-    "xatlas-three": "^0.2.1",
-    "xatlasjs": "^0.2.0"
+    "three-mesh-bvh": "^0.9.1"
   },
   "devDependencies": {
     "vite": "^6.3.5"
