@@ -1,0 +1,251 @@
+// The Create 3D pipeline without any UI: source + settings -> outlines -> geometry.
+import { traceField, otsu, inkField, backgroundDistance, silhouetteField, boxBlur, luminance } from './trace.js';
+import { Region, findWalls, findFloor, chainLoops, bounds, pointInShape } from './shapes.js';
+import { extrudeUp, floorSlab, extrudePart, revolve, inflate, relief, facesGeometry } from './build.js';
+
+export const MODES = {
+  layout: { label: 'Layout', hint: 'Floor plan or site layout. Walls are found and raised to height.' },
+  part: { label: 'Flat part', hint: 'Logo, sign, bracket or profile. The outline gets a thickness.' },
+  round: { label: 'Turned', hint: 'Vase, bottle, lamp or table leg. The outline is spun around its axis.' },
+  solid: { label: 'Rounded', hint: 'Photo of a product, toy or cushion. The outline is filled out into a rounded body.' },
+  relief: { label: 'Relief', hint: 'The whole picture becomes a raised panel. Light areas stand out.' },
+  faces: { label: '3D faces', hint: 'Uses the 3D surfaces already stored in this drawing.' },
+};
+
+export const DEFAULTS = {
+  mode: 'layout', crop: null, erased: [],
+  threshold: null, tolerance: null, keepHoles: false,
+  metresPerPx: null, unit: null, size: null,
+  wallStyle: 'auto', wallHeight: 2.7, thickness: 0.12, maxWall: 0.35, objectHeight: 0.75, floor: 'drawing',
+  roles: {}, depth: 0.1, bevel: true, axis: 'centre', fullness: 1, reliefHeight: 0.12, smooth: 0.008, invert: false, aiDepth: false,
+};
+
+const WALLS = /wall|mur|wand|muro|pared|parede|muur|vegg|стен/i;
+const FURNITURE = /furn|möbel|mobel|meuble|mueble|mobili|sanit|fixture|equip|casework|millwork|kitchen/i;
+const NOT_WALLS = /dim|text|txt|anno|note|title|border|frame|hatch|patt|grid|axis|axes|defpoint|door|dr\b|window|glaz|stair|furn|sanit|fixture|equip|elec|light|plumb|hvac|landsc|tree|symbol|viewport|vport|ceil|roof/i;
+
+export function guessRoles(layers) {
+  const named = layers.some((l) => l.visible && WALLS.test(l.name) && !/dim|text|hatch|patt/i.test(l.name));
+  return Object.fromEntries(layers.map((l) => {
+    let role = 'ignore';
+    if (l.visible) {
+      if (FURNITURE.test(l.name)) role = 'object';
+      else if (named ? WALLS.test(l.name) && !/dim|text|hatch|patt/i.test(l.name) : !NOT_WALLS.test(l.name)) role = 'wall';
+    }
+    return [l.name, role];
+  }));
+}
+
+// First guess at what the user wants
+export function guessMode(source) {
+  if (source.type === 'drawing') return source.drawing.faces.length > source.drawing.paths.length ? 'faces' : 'layout';
+  if (source.kind === 'pdf') return 'layout';
+  const { data } = source.image;
+  let paper = 0, grey = 0, n = 0;
+  for (let i = 0; i < data.length; i += 4 * 97) {
+    const [r, g, b, a] = [data[i], data[i + 1], data[i + 2], data[i + 3]];
+    const lo = Math.min(r, g, b), hi = Math.max(r, g, b);
+    n++;
+    if (a < 128 || lo > 215) paper++;
+    if (hi - lo < 24) grey++;
+  }
+  return paper > n * 0.55 && grey > n * 0.9 ? 'layout' : 'solid';
+}
+
+// A plain picture carries no scale. Try typical building sizes and keep the one at which
+// the lines read as the most wall, i.e. where wall thicknesses come out realistic.
+export function guessPictureScale(source, s) {
+  const W = source.image.width;
+  let best = 0, width = 12;
+  for (const w of [8, 12, 18, 27, 40, 60]) {
+    const m = w / W, o = computeOutlines(source, { ...s, metresPerPx: m, floor: 'none' });
+    if (o.style === 'single') continue;
+    const area = Math.abs(o.R.area(o.main.flatMap((q) => [q.outer, ...q.holes]).map((r) => o.R.toInt(r)))) / (m * m);
+    if (area > best * 1.1) { best = area; width = w; }
+  }
+  return width / W;
+}
+
+// Drawings can have stray items far away; centre and frame on where most of the content is.
+export function drawingFrame(drawing) {
+  const boxes = drawing.paths.length ? drawing.paths.map((p) => bounds([p.pts])) : drawing.faces.map((f) => bounds([f.pts]));
+  const q = (vals, t) => vals.sort((a, b) => a - b)[Math.min(vals.length - 1, Math.floor(t * vals.length))];
+  const cut = boxes.length > 30 ? 0.03 : 0;
+  const lo = (k) => q(boxes.map((b) => b[k]), cut), hi = (k) => q(boxes.map((b) => b[k]), 1 - cut);
+  const f = { x0: lo('x0'), y0: lo('y0'), x1: hi('x1'), y1: hi('y1') };
+  return { ...f, cx: (f.x0 + f.x1) / 2, cy: (f.y0 + f.y1) / 2, w: Math.max(f.x1 - f.x0, 1e-6), h: Math.max(f.y1 - f.y0, 1e-6) };
+}
+
+export function guessUnit(source, frame) {
+  if (source.drawing.metresPerUnit) return source.drawing.metresPerUnit;
+  const s = Math.max(frame.w, frame.h);
+  return s > 2000 ? 0.001 : s > 200 ? 0.01 : 1;
+}
+
+function cropped(image, crop) {
+  if (!crop) return { image, ox: 0, oy: 0 };
+  const x0 = Math.max(0, Math.floor(crop.x0)), y0 = Math.max(0, Math.floor(crop.y0));
+  const w = Math.min(image.width, Math.ceil(crop.x1)) - x0, h = Math.min(image.height, Math.ceil(crop.y1)) - y0;
+  if (w < 8 || h < 8) return { image, ox: 0, oy: 0 };
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) data.set(image.data.subarray(((y + y0) * image.width + x0) * 4, ((y + y0) * image.width + x0 + w) * 4), y * w * 4);
+  return { image: { width: w, height: h, data }, ox: x0, oy: y0 };
+}
+
+const cache = new WeakMap();
+function prepared(source, s, what) {
+  const key = `${what}:${JSON.stringify(s.crop)}`;
+  if (!cache.has(source)) cache.set(source, new Map());
+  const c = cache.get(source);
+  if (!c.has(key)) {
+    if (c.size > 3) c.clear();
+    const { image, ox, oy } = cropped(source.image, s.crop);
+    const base = { ox, oy, w: image.width, h: image.height };
+    if (what === 'ink') { const { field } = inkField(image); c.set(key, { ...base, field, auto: Math.min(0.7, Math.max(0.12, otsu(field))) }); }
+    else c.set(key, { ...base, bg: backgroundDistance(image) });
+  }
+  return c.get(key);
+}
+
+// Finds the outlines for the current settings. View coordinates are what the preview draws in:
+// picture pixels, or drawing units with Y down.
+export function computeOutlines(source, s) {
+  if (source.type === 'drawing') return drawingOutlines(source, s);
+  const { width: W, height: H } = source.image;
+  const layout = s.mode === 'layout';
+  const m = layout ? s.metresPerPx : 1;
+  const toView = (x, y) => [x / m + W / 2, H / 2 - y / m];
+  const toWorld = (px, py) => [(px - W / 2) * m, (H / 2 - py) * m];
+  const uvAt = (x, y) => [x / m / W + 0.5, y / m / H + 0.5];
+  const R = new Region(Math.max(W, H) * m);
+  const base = { R, toView, toWorld, uvAt, metres: layout };
+
+  if (s.mode === 'relief') {
+    const c = s.crop ?? { x0: 0, y0: 0, x1: W, y1: H };
+    const [a, b] = [toWorld(Math.max(0, c.x0), Math.min(H, c.y1)), toWorld(Math.min(W, c.x1), Math.max(0, c.y0))];
+    return { ...base, main: [{ outer: [a, [b[0], a[1]], b, [a[0], b[1]]], holes: [] }], hidden: [] };
+  }
+  if (layout) {
+    const p = prepared(source, s, 'ink');
+    const rings = traceField(p.field, p.w, p.h, s.threshold ?? p.auto).map((r) => r.map(([x, y]) => toWorld(x + p.ox, y + p.oy)));
+    return { ...base, ...layoutOutlines(R, { ink: R.fromRings(rings), inkWidth: 1.5 * m }, [], s, toWorld), autoThreshold: p.auto };
+  }
+  const p = prepared(source, s, 'bg');
+  const field = silhouetteField(p.bg, p.w, p.h, s.tolerance ?? p.bg.auto, s.keepHoles);
+  const rings = traceField(field, p.w, p.h, 0.5, 0.5, 30).map((r) => r.map(([x, y]) => toWorld(x + p.ox, y + p.oy)));
+  // trim a few pixels so the photo's background does not bleed onto the edge
+  let shapes = R.shapes(R.offset(R.fromRings(rings), s.mode === 'part' ? -1.2 : -3));
+  const size = (q) => { const b = bounds([q.outer]); return (b.x1 - b.x0) * (b.y1 - b.y0); };
+  const biggest = Math.max(0, ...shapes.map(size));
+  shapes = shapes.filter((q) => size(q) > biggest * 0.004);
+  return { ...base, ...erase(shapes, s, toWorld), autoTolerance: p.bg.auto };
+}
+
+function erase(shapes, s, toWorld) {
+  const pts = s.erased.map(([x, y]) => toWorld(x, y));
+  const gone = (q) => pts.some(([x, y]) => pointInShape(x, y, q));
+  return { main: shapes.filter((q) => !gone(q)), hidden: shapes.filter(gone) };
+}
+
+function layoutOutlines(R, ink, objects, s, toWorld) {
+  const { style, walls } = findWalls(R, ink, { style: s.wallStyle, thickness: s.thickness, maxWall: s.maxWall, minWall: Math.min(0.06, s.maxWall / 2) });
+  const { main, hidden } = erase(R.shapes(walls, 0.002), s, toWorld);
+  const obj = erase(objects, s, toWorld);
+  const rings = main.flatMap((q) => [q.outer, ...q.holes]).map((r) => R.toInt(r));
+  const floor = s.floor === 'none' ? [] : R.shapes(findFloor(R, rings), 0.002);
+  return { style, main, floor, objects: obj.main, hidden: [...hidden, ...obj.hidden] };
+}
+
+function drawingOutlines(source, s) {
+  const { frame, drawing } = source, u = s.unit;
+  const toView = (x, y) => [x / u + frame.cx, -(y / u + frame.cy)];
+  const toWorld = (vx, vy) => [(vx - frame.cx) * u, (-vy - frame.cy) * u];
+  const inCrop = (p) => {
+    if (!s.crop) return true;
+    const b = bounds([p.pts]), x = (b.x0 + b.x1) / 2, y = -(b.y0 + b.y1) / 2;
+    return x >= s.crop.x0 && x <= s.crop.x1 && y >= s.crop.y0 && y <= s.crop.y1;
+  };
+  const take = (role) => drawing.paths.filter((p) => s.roles[p.layer] === role && inCrop(p)).map((p) => ({ closed: p.closed, pts: p.pts.map(([x, y]) => [(x - frame.cx) * u, (y - frame.cy) * u]) }));
+  const lines = take('wall'), others = take('object');
+  const b = bounds([...lines, ...others].map((p) => p.pts));
+  const extent = Math.max(b.x1 - b.x0, b.y1 - b.y0, Math.abs(b.x0), Math.abs(b.x1), Math.abs(b.y0), Math.abs(b.y1)) || 1;
+  const R = new Region(Number.isFinite(extent) ? extent : 1);
+  const base = { R, toView, toWorld, uvAt: null, metres: true };
+  if (s.mode === 'faces') return { ...base, main: [], hidden: [] };
+  const loops = (paths) => R.fromRings(chainLoops(paths, extent * 2e-5));
+  if (s.mode === 'layout') {
+    if (!lines.length) return { ...base, main: [], hidden: [], objects: R.shapes(loops(others)), floor: [] };
+    const inkWidth = 0.004;
+    return { ...base, ...layoutOutlines(R, { ink: R.strokes(lines, inkWidth / 2), lines, inkWidth }, R.shapes(R.union(loops(others))), s, toWorld) };
+  }
+  let region = loops([...lines, ...others]);
+  if (!region.length) region = R.strokes([...lines, ...others], extent * 0.004); // nothing closed: give the lines a width
+  return { ...base, ...erase(R.shapes(region), s, toWorld) };
+}
+
+// Longest side of the detected object in metres (drawings) or pixels (pictures)
+export function nativeSize(o) {
+  if (!o.main.length) return 0;
+  const b = bounds(o.main.map((q) => q.outer));
+  return Math.max(b.x1 - b.x0, b.y1 - b.y0);
+}
+
+export function buildModel(source, s, o, depthMap = null) {
+  if (s.mode === 'faces') {
+    const byLayer = Map.groupBy(source.drawing.faces, (f) => f.layer);
+    const parts = [], slots = [];
+    for (const [name, faces] of byLayer) { const g = facesGeometry(faces); g.scale(s.unit, s.unit, s.unit); parts.push({ geometry: g, slot: slots.length }); slots.push({ name, materialId: 'plastic-white' }); }
+    return { parts, slots };
+  }
+  if (!o.main.length && !o.objects?.length) throw new Error('Nothing was detected to build. Adjust the detection settings first.');
+  const photo = source.type === 'raster';
+  if (s.mode === 'layout') {
+    const parts = [], slots = [];
+    const add = (geometry, slot) => { parts.push({ geometry, slot: slots.length }); slots.push(slot); };
+    if (o.main.length) add(extrudeUp(o.main, s.wallHeight), { name: 'Walls', materialId: 'plastic-white' });
+    if (o.floor.length) {
+      const drawn = photo && s.floor === 'drawing';
+      add(floorSlab(o.floor, 0.1, drawn ? o.uvAt : null), drawn ? { name: 'Floor', photo: true } : { name: 'Floor', materialId: 'oak' });
+    }
+    if (o.objects?.length) add(extrudeUp(o.objects, s.objectHeight), { name: 'Furniture', materialId: 'walnut' });
+    return { parts, slots };
+  }
+  const native = nativeSize(o);
+  const depthAt = depthMap && sampler(depthMap, source.image, s, o);
+  let g;
+  if (s.mode === 'part') g = extrudePart(o.main, native * s.depth, s.bevel, o.uvAt);
+  if (s.mode === 'round') g = revolve(o.main, s.axis, o.uvAt);
+  if (s.mode === 'solid') g = inflate(o.main, { fullness: s.fullness, depthAt }, o.uvAt ?? undefined);
+  if (s.mode === 'relief') g = relief(o.main, { height: native * s.reliefHeight, base: native * 0.02, heightAt: depthAt ?? brightness(source, s, o) }, o.uvAt);
+  const k = (s.size ?? (o.metres ? native : 0.3)) / native;
+  g.scale(k, k, k);
+  return { parts: [{ geometry: g, slot: 0 }], slots: [photo ? { name: 'Photo', photo: true } : { name: 'Body', materialId: 'brushed-steel' }] };
+}
+
+function sampler({ data, width, height }, image, s, o) {
+  const inside = [];
+  for (let i = 0; i < data.length; i += 7) {
+    const x = ((i % width) + 0.5) / width, y = (Math.floor(i / width) + 0.5) / height;
+    const p = o.toWorld(x * image.width, y * image.height);
+    if (o.main.some((q) => pointInShape(p[0], p[1], q))) inside.push(data[i]);
+  }
+  inside.sort((a, b) => a - b);
+  const lo = inside[Math.floor(inside.length * 0.02)] ?? 0, hi = inside[Math.floor(inside.length * 0.98)] ?? 1;
+  return bilinear(data, width, height, o, lo, hi);
+}
+
+function bilinear(data, w, h, o, lo = 0, hi = 1) {
+  return (x, y) => {
+    const [u, v] = o.uvAt(x, y);
+    const px = Math.min(w - 1.001, Math.max(0, u * w - 0.5)), py = Math.min(h - 1.001, Math.max(0, (1 - v) * h - 0.5));
+    const i = Math.floor(py) * w + Math.floor(px), fx = px % 1, fy = py % 1;
+    const d = (data[i] * (1 - fx) + data[i + 1] * fx) * (1 - fy) + (data[i + w] * (1 - fx) + data[i + w + 1] * fx) * fy;
+    return Math.min(1, Math.max(0, (d - lo) / (hi - lo || 1)));
+  };
+}
+
+function brightness(source, s, o) {
+  const { width: w, height: h } = source.image;
+  const f = bilinear(boxBlur(luminance(source.image), w, h, Math.max(1, Math.round((Math.max(w, h) * s.smooth) / 2))), w, h, o);
+  return s.invert ? (x, y) => 1 - f(x, y) : f;
+}

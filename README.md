@@ -19,7 +19,8 @@ Then open http://localhost:5173. A demo chair loads automatically.
 
 | Area | Features |
 | --- | --- |
-| Load | GLB / glTF (embedded or Draco/Meshopt compressed) and OBJ files by button or drag-and-drop; built-in demo chair and 200k / 1M triangle stress models |
+| Create 3D | Turn an image, PDF, DWG or DXF into a 3D model, or open STEP / IGES / BREP solids (see below) |
+| Load | GLB / glTF (embedded or Draco/Meshopt compressed), OBJ and STL files by button or drag-and-drop; built-in demo chair and 200k / 1M triangle stress models |
 | Unwrap | One-click auto-unwrap and pack using our own xatlas WebAssembly build (32-bit indices, no vertex limit) in a Web Worker so the UI stays responsive; chart-size presets (fewer seams / balanced / fastest); Cancel; Repack keeps existing islands and repacks them |
 | UV editor | Live UV layout; click an island to select it; drag to move; rotate 90°; scale up and down; zoom and pan |
 | Material IDs | Create, rename and delete IDs; assign selected faces; "One ID per island"; IDs survive unwrapping |
@@ -30,6 +31,30 @@ Then open http://localhost:5173. A demo chair loads automatically.
 | Undo | Ctrl+Z for unwraps, ID changes, material changes and UV moves |
 
 Keyboard shortcuts: `1`, `2` and `3` switch views, `F` frames the model, `Esc` clears the selection.
+
+## Create 3D from a file
+
+Press **Create 3D…** or drop a file on the window. Files are read in the browser and are not uploaded.
+
+| You have | You get |
+| --- | --- |
+| Floor plan as PDF, picture, DWG or DXF | **Layout**: walls raised to height, a floor with the drawing on it, and furniture from DWG/DXF layers |
+| Logo, sign, bracket, 2D profile | **Flat part**: the outline with a thickness and optional rounded edges |
+| Picture or half profile of a vase, bottle or leg | **Turned**: the outline spun around its axis |
+| Photo of an object on a plain background | **Rounded**: the outline filled out into a solid with the photo on it |
+| Any picture | **Relief**: a raised panel |
+| STEP, IGES, BREP | The exact solid, opened directly with its colours |
+
+The preview shows what was detected before anything is built. Use **Set scale** (click both ends of a known length), **Crop**, and **Remove** (click a shape to leave it out). Walls can be drawn filled in, as two lines or as one line. Exported GLBs are in real metres.
+
+Limits to know about:
+
+- One photo does not show the back or sides of an object, so **Rounded** is an approximation, not a scan. **Use AI depth** estimates the front from the photo with Depth Anything V2; it downloads a model from huggingface.co the first time.
+- Doors and windows become gaps in the walls. Windows drawn across a wall may be read as wall.
+- AutoCAD 3D solids inside a DWG use a closed format and are skipped. Export those as STEP.
+- **Licence:** DWG reading uses LibreDWG, which is **GPL-3.0**. Shipping it in a closed-source product is not allowed without taking legal advice; the alternatives are a paid DWG library (such as ODA) or accepting DXF only. It is isolated in `src/create/cad.worker.js`. STEP/IGES reading uses Open CASCADE (LGPL-2.1).
+
+Code: `src/create/`. `sources.js` opens files, `cad.worker.js` and `drawing.js` read CAD, `trace.js` finds outlines in pictures, `shapes.js` finds walls and floors, `build.js` makes the geometry, `model.js` ties them together and `dialog.js` is the interface. Run the geometry checks with `npm test`.
 
 ## Findings
 

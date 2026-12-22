@@ -74,6 +74,7 @@ export function mergeParts(parts) {
 }
 
 // Centre the model on the ground and scale it to roughly 2 units tall.
+// Returns the scale used, so exports can go back to real size.
 export function normalizeGeometry(geo) {
   geo.computeBoundingBox();
   const box = geo.boundingBox;
@@ -84,6 +85,7 @@ export function normalizeGeometry(geo) {
   geo.scale(s, s, s);
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
+  return s;
 }
 
 // --- demo models -------------------------------------------------------------

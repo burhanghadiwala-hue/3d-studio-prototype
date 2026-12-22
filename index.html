@@ -10,8 +10,9 @@
   <header class="topbar">
     <div class="brand">3D Studio <span>editor prototype</span></div>
     <div class="group">
-      <label class="btn" title="Open a GLB, glTF or OBJ file">Open model
-        <input id="file-input" type="file" accept=".glb,.gltf,.obj" hidden />
+      <button id="btn-create" class="primary" title="Make a 3D model from an image, PDF, DWG, DXF, STEP or IGES file">Create 3D…</button>
+      <label class="btn" title="Open a GLB, glTF, OBJ or STL file">Open model
+        <input id="file-input" type="file" accept=".glb,.gltf,.obj,.stl" hidden />
       </label>
       <select id="demo-select" title="Load a built-in test model">
         <option value="">Demo models…</option>
@@ -22,7 +23,7 @@
       </select>
     </div>
     <div class="group">
-      <button id="btn-unwrap" class="primary">Auto-unwrap</button>
+      <button id="btn-unwrap">Auto-unwrap</button>
       <select id="unwrap-preset" title="Chart size: smaller charts unwrap faster on dense, smooth models but add seams"></select>
       <button id="btn-repack" title="Repack the existing UV islands">Repack</button>
     </div>
@@ -110,6 +111,7 @@
       </section>
     </aside>
   </main>
+  <dialog id="create-dialog" class="create" aria-labelledby="cr-title"></dialog>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>
