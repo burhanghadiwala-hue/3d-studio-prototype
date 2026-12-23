@@ -10,7 +10,7 @@ class D(torch.utils.data.IterableDataset):
 if __name__ == '__main__':
     N = int(sys.argv[1]); torch.set_num_threads(3); m = PlanNet().to(memory_format=torch.channels_last); print('params', sum(p.numel() for p in m.parameters()))
     if os.path.exists('init.pt'): m.load_state_dict(torch.load('init.pt')); print('continuing')
-    ema = copy.deepcopy(m); o = torch.optim.AdamW(m.parameters(), 2e-3, weight_decay=1e-3); L = float(os.environ.get('LR', 2.5e-3)); W = torch.tensor([1., 1.6, 3., 2.5]); t = time.time(); run = 0
+    ema = copy.deepcopy(m); o = torch.optim.AdamW(m.parameters(), 2e-3, weight_decay=1e-3); L = float(os.environ.get('LR', 2.5e-3)); W = torch.tensor([1., 1.6, 3.5, 2.5]); t = time.time(); run = 0
     for i, (x, y) in enumerate(torch.utils.data.DataLoader(D(), 12, num_workers=2)):
         if i >= N: break
         for g in o.param_groups: g['lr'] = L * min(1, (i + 1) / 200) * (.02 + .98 * .5 * (1 + math.cos(math.pi * i / N)))

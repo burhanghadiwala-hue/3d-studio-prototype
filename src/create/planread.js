@@ -61,7 +61,6 @@ export function blobs(w, h, test) {
   return { id, list };
 }
 
-const median = (v) => v.toSorted((a, b) => a - b)[v.length >> 1];
 const rot = (c, s) => ([x, y]) => [x * c + y * s, -x * s + y * c];
 
 // The direction most walls follow, 0..90 degrees, in radians
@@ -167,7 +166,37 @@ function readOpenings(p, band, angle) {
       found.push({ type: kind, x: mx + 0.5 + c * m - s * v, y: my + 0.5 + s * m + c * v, ux: c, uy: s, width: len, thickness: t, share: cells.length / (len * t) });
     }
   }
-  return found;
+  return tidy(found);
+}
+
+// Half of the total weight is at or below this value
+function middle(list) {
+  const q = list.toSorted((a, b) => a[0] - b[0]), all = q.reduce((n, [, w]) => n + w, 0);
+  let n = 0;
+  for (const [v, w] of q) { n += w; if (n >= all / 2) return v; }
+  return 0;
+}
+// Typical door width; large clear doors count for more than specks
+const typical = (list) => middle(list.filter((o) => o.type === 'door' && o.width > o.thickness * 1.1 && o.share > 0.55).map((o) => [o.width, o.width * o.share ** 2]));
+
+// Joins pieces of one opening and drops specks, which then stay wall
+function tidy(list) {
+  const door = typical(list);
+  for (let again = true; again;) {
+    again = false;
+    for (const a of list) for (const b of list) {
+      if (a === b || again || a.type !== b.type || Math.abs(a.ux * b.ux + a.uy * b.uy) < 0.98) continue;
+      const dx = b.x - a.x, dy = b.y - a.y, along = Math.abs(dx * a.ux + dy * a.uy), off = Math.abs(dy * a.ux - dx * a.uy), gap = along - (a.width + b.width) / 2;
+      // two full-size doors side by side stay two doors
+      if (off > Math.max(a.thickness, b.thickness) * 0.5 || gap > Math.max(3, door * 0.2) || (door && Math.min(a.width, b.width) > door * 0.6)) continue;
+      const s = Math.sign(dx * a.ux + dy * a.uy) || 1, lo = Math.min(-a.width / 2, s * along - b.width / 2), hi = Math.max(a.width / 2, s * along + b.width / 2), m = (lo + hi) / 2, n = a.width + b.width;
+      const main = a.width >= b.width ? a : b;
+      list = list.filter((q) => q !== a && q !== b);
+      list.push({ ...main, x: a.x + a.ux * m, y: a.y + a.uy * m, ux: a.ux, uy: a.uy, width: hi - lo, share: Math.min(1, (a.share * a.width + b.share * b.width) / n) });
+      again = true; break;
+    }
+  }
+  return list.filter((o) => o.share > 0.5 && (!door || o.width > door * (o.type === 'door' ? 0.6 : 0.4)));
 }
 
 export function readPlan(p) {
@@ -184,7 +213,7 @@ export function readPlan(p) {
 }
 
 // --- scale -----------------------------------------------------------------------
-const doorWidth = (plan) => { const d = plan.openings.filter((o) => o.type === 'door' && o.width > o.thickness * 1.2).map((o) => o.width); return d.length ? median(d) : 0; };
+const doorWidth = (plan) => typical(plan.openings);
 
 // "12'-6" x 11'-9"", "3.20 x 4.10 m", "3200 × 4100"
 export function readRoomSize(text) {
@@ -296,7 +325,7 @@ const DOOR_PX = 36; // the network reads best when a door is about this wide
 export async function analysePlan(image, infer, ocr, say = () => {}) {
   const long = Math.max(image.width, image.height), look = async (k) => { const input = planInput(image, k), plan = readPlan(planScores(await infer(input), input)); return { k, plan, door: doorWidth(plan) }; };
   say('walls');
-  let r = await look(Math.min(1100 / long, 2.5));
+  let r = await look(Math.min(900 / long, 2.5));
   if (r.door) {
     const k = Math.min(1900, Math.max(600, (r.k * DOOR_PX / r.door) * long)) / long;
     if (Math.abs(Math.log(k / r.k)) > 0.22) { const q = await look(k); if (q.door) r = q; }
@@ -332,16 +361,16 @@ async function readTexts(image, ink, ocr) {
   const keep = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (letter(y * w + x)) for (let j = Math.max(0, y - 1); j <= Math.min(h - 1, y + 1); j++) for (let i = Math.max(0, x - 1); i <= Math.min(w - 1, x + 1); i++) keep[j * w + i] = 1;
   const clean = grey.map((v, i) => (keep[i] ? v : 255)), k = Math.min(3, Math.max(1, 3000 / long)), out = [];
-  for (const turn of [0, 1, 3]) {
-    const [W, H] = turn ? [h, w] : [w, h], nw = Math.round(W * k), nh = Math.round(H * k), px = new Uint8Array(nw * nh);
-    const src = turn === 0 ? (x, y) => clean[y * w + x] : turn === 1 ? (x, y) => clean[(h - 1 - x) * w + y] : (x, y) => clean[x * w + (w - 1 - y)];
+  for (const turn of [0, 1, 3, 2]) {
+    const [W, H] = turn % 2 ? [h, w] : [w, h], nw = Math.round(W * k), nh = Math.round(H * k), px = new Uint8Array(nw * nh);
+    const src = turn === 0 ? (x, y) => clean[y * w + x] : turn === 1 ? (x, y) => clean[(h - 1 - x) * w + y] : turn === 2 ? (x, y) => clean[(h - 1 - y) * w + (w - 1 - x)] : (x, y) => clean[x * w + (w - 1 - y)];
     for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) {
       const u = Math.min(W - 1.001, Math.max(0, (x + 0.5) / k - 0.5)), v = Math.min(H - 1.001, Math.max(0, (y + 0.5) / k - 0.5)), a = u | 0, b = v | 0, fx = u - a, fy = v - b, c = Math.min(W - 1, a + 1), d = Math.min(H - 1, b + 1);
       px[y * nw + x] = (src(a, b) * (1 - fx) + src(c, b) * fx) * (1 - fy) + (src(a, d) * (1 - fx) + src(c, d) * fx) * fy;
     }
     for (const t of await ocr({ w: nw, h: nh, data: px })) {
-      const x = t.x / k, y = t.y / k, [X, Y] = turn === 0 ? [x, y] : turn === 1 ? [y, h - x] : [w - y, x];
-      out.push({ str: t.str, x: X, y: Y, w: (turn ? t.h : t.w) / k, h: (turn ? t.w : t.h) / k, vertical: !!turn });
+      const x = t.x / k, y = t.y / k, [X, Y] = turn === 0 ? [x, y] : turn === 1 ? [y, h - x] : turn === 2 ? [w - x, h - y] : [w - y, x];
+      out.push({ str: t.str, x: X, y: Y, w: (turn % 2 ? t.h : t.w) / k, h: (turn % 2 ? t.w : t.h) / k, vertical: turn % 2 === 1 });
     }
   }
   return out;

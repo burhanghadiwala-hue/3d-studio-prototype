@@ -20,7 +20,7 @@ class Plan:
         q = np.array([s.p(*t) for t in pts], np.int32)
         if fill is not None: cv2.fillPoly(s.im, [q], fill, cv2.LINE_AA)
         if w != 0: cv2.polylines(s.im, [q], closed, s.ink if c is None else c, w or s.lw, cv2.LINE_AA)
-    def rect(s, x, y, w, h, **k): s.poly([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], **k)
+    def rect(s, x, y, a, b, **k): s.poly([(x, y), (x + a, y), (x + a, y + b), (x, y + b)], **k)
     def arc(s, x, y, r, a0, a1, c=None, w=None, ry=None): cv2.ellipse(s.im, s.p(x, y), (max(1, int(r * s.k)), max(1, int((ry or r) * s.k))), 0, a0, a1, s.ink if c is None else c, w or s.lw, cv2.LINE_AA)
     def dash(s, a, b, on=.15, off=.08, c=None, w=None):
         L = np.hypot(b[0] - a[0], b[1] - a[1]); t = 0
@@ -141,7 +141,7 @@ def furniture(d, r, lines):
 
 def make():
     ppm = float(np.exp(U(np.log(17), np.log(85)))); ss = 2 if ppm < 50 else 1; k = ppm * ss
-    big = U(5, 15) if ppm < 40 else U(4, 10); w, h = big, big * U(.5, 1.3); pad = U(.3, 2.6)
+    big = U(5, 15) if ppm < 40 else U(4, 10); w, h = big, big * U(.5, 1.3); pad = U(.3, 3.4)
     d = Plan(k, w, h, pad); d.lw = max(1, int(round(d.lw * ss * (.6 if ppm < 28 else 1))))
     te, ti0 = U(.12, .5), U(.06, .2); ti = lambda: ti0 if P(.8) else min(te, ti0 * U(1, 2))
     rooms, inner = [], []; least = U(1.2, 2.4); parts = [(0, 0, w, h)]; outer = []
@@ -180,11 +180,26 @@ def make():
     lab[wall > 0] = 1
     for door, A, B, t, u in ops:
         m = np.zeros_like(lab); box(m, A, B, t, 1); lab[(m > 0) & (full > 0)] = 2 if door else 3
+    thin0 = max(1, d.lw - 1)
     # everything that is not wall goes first, walls cover it
     for r in rooms:
         for _ in range(R.choice([0, 1, 2, 3, 4])): furniture(d, r, None)
     if P(.35): # terrace, deck or neighbour outside
         X, Y = R.choice([(-pad, U(0, h)), (w + te, U(0, h)), (U(0, w), -pad), (U(0, w), h + te)]); furniture(d, (X, Y, max(1, pad), max(1, pad)), None); d.rect(X, Y, U(.8, 3), U(.8, 3), c=R.choice([None, 130]))
+    if P(.4): # roof edge: one or two dashed or thin lines around the building
+        o = te + U(.25, 1.1); g = U(.05, .25); c = R.choice([None, None, 120]); q = d.dash if P(.75) else (lambda a, b, on, off, c, w: d.line(a, b, c, w)); on, off = U(.1, .6), U(.05, .15)
+        for e in ([o] if P(.6) else [o, o + g]):
+            for a, b in (((-e, -e), (w + e, -e)), ((w + e, -e), (w + e, h + e)), ((w + e, h + e), (-e, h + e)), ((-e, h + e), (-e, -e))):
+                if P(.8): q(a, b, on, off, c, thin0)
+    for _ in range(R.choice([0, 0, 1, 1, 2])): # boarded or tiled terrace, porch, steps against an outer wall
+        W_, D_ = U(1.2, 5), U(.8, max(.9, min(3, pad + .5))); sd = R.randrange(4); at = U(0, max(.1, (w if sd < 2 else h) - W_)); g = U(.08, .45); c = R.choice([None, None, 130]); D0 = te / 2
+        X, Y, a, b = [(at, -D0 - D_, W_, D_), (at, h + D0, W_, D_), (-D0 - D_, at, D_, W_), (w + D0, at, D_, W_)][sd]
+        d.rect(X, Y, a, b, c=c, w=thin0); m = R.randrange(4)
+        if m in (0, 2):
+            for q in np.arange(X, X + a, g): d.line((q, Y), (q, Y + b), c, thin0)
+        if m in (1, 2):
+            for q in np.arange(Y, Y + b, g): d.line((X, q), (X + a, q), c, thin0)
+        if P(.3): d.rect(X - .06, Y - .06, a + .12, b + .12, c=c, w=thin0)
     # wall drawing style
     def style(m, st):
         if st == 'none' or not m.any(): return
@@ -234,7 +249,7 @@ def make():
     if P(.85):
         for r in rooms:
             if P(.8): d.text(r[0] + r[2] * U(.3, .7), r[1] + r[3] * U(.3, .7), R.choice(WORDS) + (f' {U(2, 40):.1f}' + R.choice([' m2', ' m²', '']) if P(.5) else ''), fs, R.choice([0, 0, 0, 90, 270, 180]))
-        for _ in range(R.randint(0, 8)): d.text(U(-pad, w + pad), U(-pad, h + pad), R.choice([str(R.randint(100, 12000)), f'{R.randint(5, 30)}\'-{R.randint(0, 11)}"', R.choice(WORDS), f'{R.randint(6, 21)}M']), fs * U(.5, 1.1), R.choice([0, 90]))
+        for _ in range(R.randint(0, 8)): d.text(U(-pad, w + pad), U(-pad, h + pad), R.choice([str(R.randint(100, 12000)), f'{R.randint(5, 30)}\'-{R.randint(0, 11)}"', R.choice(WORDS), f'{R.randint(6, 21)}M']), fs * (U(.5, 1.1) if P(.85) else U(1.2, 2.2)), R.choice([0, 90]))
     if P(.55): # dimension chains and grid lines
         for _ in range(R.randint(1, 5)):
             v = P(.5); o = R.choice([-U(.2, pad), (w if v else h) + U(.2, pad), U(0, w if v else h)]); cs = np.sort([U(0, h if v else w) for _ in range(R.randint(2, 5))]); f = (lambda q: (o, q)) if v else (lambda q: (q, o)); sty = R.randrange(3)
@@ -245,6 +260,20 @@ def make():
                 if sty == 1: d.line((x - e, y - e), (x + e, y + e), w=1); d.line((x - .15 * v, y - .15 * (not v)), (x + .15 * v, y + .15 * (not v)), w=1)
                 if sty == 2: d.arc(x, y, .05, 0, 360)
             for a, b in zip(cs, cs[1:]): x, y = f((a + b) / 2); d.text(x - .16 * v, y - .16 * (not v), str(int((b - a) * 1000)), fs * .7, 90 if v else 0)
+    if P(.4): # rows of dimensions close together outside, with extension lines to the building
+        for _ in range(R.randint(1, 2)):
+            v = P(.5); far = P(.5); L = h if v else w; W_ = w if v else h; o = (W_ + te if far else -te); sg = 1 if far else -1; f = (lambda q, z: (z, q)) if v else (lambda q, z: (q, z)); base = U(.3, 1.2)
+            for i in range(R.randint(1, 4)):
+                z = o + sg * (base + i * U(.15, .45)); cs = np.sort([0, L] + [U(0, L) for _ in range(R.randint(0, 5))]); d.line(f(-.2, z), f(L + .2, z), w=1)
+                for a in cs:
+                    d.line(f(a, z - .12), f(a, z + .12), w=1); x, y = f(a, z); d.line((x - .07, y + .07), (x + .07, y - .07), w=thin)
+                    if P(.3): d.line(f(a, o + sg * .15), f(a, z), w=1)
+                for a, b in zip(cs, cs[1:]):
+                    if b - a > .4: x, y = f((a + b) / 2, z - .14); d.text(x, y, str(int((b - a) * 1000)), U(.13, .25), 90 if v else 0)
+    for _ in range(R.choice([0, 0, 1, 2])): # level marks, room and unit numbers
+        x, y, r_ = U(0, w), U(0, h), U(.3, .9); d.arc(x, y, r_, 0, 360, w=thin); d.text(x, y, f'+{U(1, 99):.2f}', r_ * .45, R.choice([0, 180]))
+    for door, A, B, t, u in ops: # sizes written beside doors and windows
+        if P(.25): q = (A + B) / 2 + np.array([-u[1], u[0]]) * (t / 2 + U(.1, .5)) * R.choice([1, -1]); d.text(q[0], q[1], R.choice(['09', '08', 'D 9', '10x21', '15x16', '9', 'W1', 'D2', 'EI30', '900']), U(.1, .22), 90 if abs(u[1]) > .5 else 0)
     if P(.25):
         for _ in range(R.randint(1, 4)): v = P(.5); o = U(0, w if v else h); a, b = ((o, -pad), (o, h + pad)) if v else ((-pad, o), (w + pad, o)); d.dash(a, b, U(.2, .6), .1, w=1, c=R.choice([None, 140]))
     if P(.15): d.rect(-pad * .9, -pad * .9, w + pad * 1.8, h + pad * 1.8)
@@ -278,6 +307,11 @@ def spoil(im):
     return f
 
 def sample(n=384):
+    while True:
+        im, lab = crop(n)
+        if im.std() > 5 or not lab.any(): return im, lab
+
+def crop(n):
     im, lab = make(); H, W = im.shape; ph, pw = max(0, n - H), max(0, n - W)
     a, b = R.randint(0, ph), R.randint(0, pw); im = np.pad(im, ((a, ph - a), (b, pw - b)), constant_values=255); lab = np.pad(lab, ((a, ph - a), (b, pw - b)))
     y, x = R.randint(0, im.shape[0] - n), R.randint(0, im.shape[1] - n); im, lab = spoil(im[y:y + n, x:x + n].copy()), lab[y:y + n, x:x + n]
