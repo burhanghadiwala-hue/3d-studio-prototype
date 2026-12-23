@@ -20,6 +20,7 @@
     "appId": "io.github.burhanghadiwala-hue.3dstudio",
     "files": ["main.cjs", "app/**/*"],
     "electronLanguages": ["en-US"],
+    "publish": null,
     "directories": { "output": "release", "buildResources": "." },
     "win": { "icon": "../public/icons/icon-512.png" },
     "nsis": {
