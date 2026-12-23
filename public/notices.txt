@@ -1,0 +1,29 @@
+3D Studio: open-source notices
+
+Source code of this app, including build instructions:
+https://github.com/burhanghadiwala-hue/3d-studio-prototype
+
+This app includes the following components. Exact versions are in package-lock.json in the source.
+
+LibreDWG (via @mlightcad/libredwg-web 0.9.17), reads DWG files
+  GPL-3.0  https://github.com/mlightcad/libredwg-web  https://www.gnu.org/licenses/gpl-3.0.html
+Open CASCADE Technology (via occt-import-js 0.0.23), reads STEP, IGES and BREP files
+  LGPL-2.1  https://github.com/kovacsv/occt-import-js  https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+PDF.js 6.5.438
+  Apache-2.0  https://github.com/mozilla/pdf.js  https://www.apache.org/licenses/LICENSE-2.0
+Transformers.js 4.3.2
+  Apache-2.0  https://github.com/huggingface/transformers.js
+Depth Anything V2 Small, downloaded only when AI depth is used
+  Apache-2.0  https://huggingface.co/onnx-community/depth-anything-v2-small
+ONNX Runtime Web
+  MIT  https://github.com/microsoft/onnxruntime
+three.js 0.180.0 (includes the Draco decoder, Apache-2.0)
+  MIT  https://github.com/mrdoob/three.js
+three-mesh-bvh 0.9.1
+  MIT  https://github.com/gkjohnson/three-mesh-bvh
+xatlas
+  MIT  https://github.com/jpcy/xatlas
+dxf-parser 1.1.2
+  MIT  https://github.com/gdsestimating/dxf-parser
+Clipper (via clipper-lib 6.4.2)
+  Boost Software License 1.0  https://github.com/junmer/clipper-lib

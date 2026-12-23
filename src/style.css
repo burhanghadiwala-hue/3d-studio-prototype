@@ -136,3 +136,5 @@ dialog.create::backdrop { background: rgba(8, 9, 12, 0.7); }
   .cr-work { grid-template-columns: 1fr; grid-template-rows: minmax(220px, 45%) minmax(0, 1fr); }
   .cr-side { border-left: 0; border-top: 1px solid var(--line); }
 }
+
+.notices { color: var(--muted); font-size: 12px; }
