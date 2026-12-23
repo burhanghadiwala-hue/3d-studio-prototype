@@ -144,14 +144,18 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
       try {
         if (source.unsure && !await planOrPhoto()) return;
         if (needsScan() && !await readPlanPicture()) return;
+        const hadSliders = showsLineSliders();
         out = computeOutlines(source, s);
         describe();
+        if (hadSliders !== showsLineSliders()) renderControls();
         syncControls();
       } catch (err) { console.error(err); out = null; status('Detection failed: ' + err.message); }
       draw();
     }, 120);
   }
 
+  // An AI read measures the walls itself, so the sliders for following lines do nothing then
+  const showsLineSliders = () => out?.style !== 'read';
   // Pictures of plans are read by the plan network; PDFs with real lines do not need it
   const needsScan = () => source.type === 'raster' && s.mode === 'layout' && s.smart && s.wallStyle === 'auto' && !(s.exact && source.vector) && !savedScan(source, s);
   // Coloured, shaded or greyish scans can pass for a photo by their colours
@@ -315,9 +319,9 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
         raster && !(s.exact && source.vector) && check('Read the plan with AI', () => s.smart, (v) => { s.smart = v; }),
         choice('Drawn as', [['Detect for me', 'auto'], ['Filled in', 'solid'], ['Two lines', 'double'], ['One line', 'single']], () => s.wallStyle, (v) => { s.wallStyle = v; }),
         slider('Height', { min: 0.2, max: 6, step: 0.05, get: () => s.wallHeight, set: (v) => { s.wallHeight = v; }, show: (v) => `${v.toFixed(2)} m` }),
-        out?.style !== 'read' && slider('Thickest wall', { min: 0.1, max: 0.8, step: 0.05, get: () => s.maxWall, set: (v) => { s.maxWall = v; }, show: (v) => `${Math.round(v * 100)} cm` }),
-        out?.style !== 'read' && slider('One-line wall thickness', { min: 0.05, max: 0.5, step: 0.01, get: () => s.thickness, set: (v) => { s.thickness = v; }, show: (v) => `${Math.round(v * 100)} cm` }),
-        raster && out?.style !== 'read' && slider('Line darkness', { min: 0.05, max: 0.95, step: 0.01, get: () => s.threshold ?? out?.autoThreshold ?? 0.5, set: (v) => { s.threshold = v; }, show: (v) => `${Math.round(v * 100)}%` }),
+        showsLineSliders() && slider('Thickest wall', { min: 0.1, max: 0.8, step: 0.05, get: () => s.maxWall, set: (v) => { s.maxWall = v; }, show: (v) => `${Math.round(v * 100)} cm` }),
+        showsLineSliders() && slider('One-line wall thickness', { min: 0.05, max: 0.5, step: 0.01, get: () => s.thickness, set: (v) => { s.thickness = v; }, show: (v) => `${Math.round(v * 100)} cm` }),
+        raster && showsLineSliders() && slider('Line darkness', { min: 0.05, max: 0.95, step: 0.01, get: () => s.threshold ?? out?.autoThreshold ?? 0.5, set: (v) => { s.threshold = v; }, show: (v) => `${Math.round(v * 100)}%` }),
         choice('Floor', [...(raster ? [['Show the drawing', 'drawing'], ['Wood', 'wood']] : [['Wood', 'drawing']]), ['No floor', 'none']], () => s.floor, (v) => { s.floor = v; })));
       const metres = (label, key, min, max) => slider(label, { min, max, step: 0.05, get: () => s[key], set: (v) => { s[key] = v; }, show: (v) => `${v.toFixed(2)} m` });
       list.push(section('Doors and windows',
