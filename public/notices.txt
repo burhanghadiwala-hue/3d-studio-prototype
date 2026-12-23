@@ -23,6 +23,11 @@ Transformers.js 4.3.2
   Apache-2.0  https://github.com/huggingface/transformers.js
 Depth Anything V2 Small, downloaded only when AI depth is used
   Apache-2.0  https://huggingface.co/onnx-community/depth-anything-v2-small
+TripoSR (Tripo AI and Stability AI; ONNX version by cgb), downloaded only when Full 3D is used
+  MIT  https://huggingface.co/stabilityai/TripoSR  https://huggingface.co/cgb/triposr-onnx-webgpu
+  includes the DINO ViT-B/16 image encoder, Apache-2.0  https://github.com/facebookresearch/dino
+BiRefNet lite (ONNX version by studioludens), downloaded only when a photo is cut out with AI
+  MIT  https://huggingface.co/ZhengPeng7/BiRefNet_lite  https://huggingface.co/studioludens/birefnet-lite-512
 ONNX Runtime Web
   MIT  https://github.com/microsoft/onnxruntime
 three.js 0.180.0 (includes the Draco decoder, Apache-2.0)

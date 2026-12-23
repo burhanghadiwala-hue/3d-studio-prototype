@@ -1,10 +1,16 @@
 // "Create 3D" dialog: pick a file, check what was detected on a live preview, build the model.
 import { openSource, CREATE_ACCEPT } from './sources.js';
 import { estimateDepth } from './depth.js';
+import { cutOutObject, photoTo3D, cancelPhotoJob } from './photo3d.js';
+import { CUTOUT, SHAPE, megabytes, isSaved } from './models.js';
 import { pointInShape, bounds } from './shapes.js';
-import { MODES, DEFAULTS, guessMode, guessRoles, guessUnit, guessPictureScale, drawingFrame, computeOutlines, nativeSize, buildModel } from './model.js';
+import { MODES, DEFAULTS, guessMode, guessRoles, guessUnit, guessPictureScale, drawingFrame, computeOutlines, nativeSize, buildModel, savedCut, saveCut, croppedPicture, objectPicture } from './model.js';
 
 const UNITS = [['Millimetres', 0.001], ['Centimetres', 0.01], ['Metres', 1], ['Inches', 0.0254], ['Feet', 0.3048]];
+// The photo models come from another site, which the self-contained build must not use
+const PHOTO_AI = !import.meta.env.VITE_BUNDLED_MODEL;
+// phones and small computers rarely have the memory for the large model, so do not suggest it there
+const smallDevice = () => navigator.deviceMemory < 4 || /Android|iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const round = (v, d = 2) => +v.toFixed(d);
 
 const HTML = `
@@ -43,12 +49,19 @@ const HTML = `
     </div>
   </div>`;
 
-export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
+export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }) {
   dialog.innerHTML = HTML;
   const $ = (id) => dialog.querySelector('#' + id);
   const canvas = $('cr-canvas'), ctx = canvas.getContext('2d');
   let source = null, s = null, out = null, fileName = '';
   let tool = 'pan', view = { x: 0, y: 0, k: 1 }, drag = null, measure = [], loadId = 0, timer = 0;
+
+  let saved = { cut: false, full: false }, working = false; // which AI models are already on this device
+  const checkSaved = async () => {
+    if (!PHOTO_AI) return;
+    saved = { cut: await isSaved(CUTOUT), full: await isSaved(CUTOUT, SHAPE) };
+    if (source) { nameButton(); syncControls(); }
+  };
 
   // --- files -------------------------------------------------------------------
   async function open(file) {
@@ -73,8 +86,11 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
   }
 
   function start(src) {
+    cancelPhotoJob();
     source = src;
     s = { ...DEFAULTS, erased: [], openingEdits: [], mode: guessMode(src) };
+    if (s.mode === 'full' && (!PHOTO_AI || smallDevice())) s.mode = 'solid';
+    checkSaved();
     if (src.type === 'drawing') {
       src.frame = drawingFrame(src.drawing);
       src.visible = new Set(src.drawing.layers.filter((l) => l.visible).map((l) => l.name));
@@ -97,6 +113,7 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
   }
 
   function reset() {
+    cancelPhotoJob();
     source = null; out = null;
     $('cr-work').classList.add('hidden');
     $('cr-other').classList.add('hidden');
@@ -114,6 +131,7 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
   const status = (t) => { $('cr-status').textContent = t; };
   function update(redrawControls = false) {
     if (redrawControls) renderControls();
+    nameButton();
     status('Detecting…');
     $('cr-create').disabled = true;
     clearTimeout(timer);
@@ -144,7 +162,8 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
   function describe() {
     const n = out.main.length + (out.objects?.length ?? 0);
     let text;
-    if (s.mode === 'faces') text = `${source.drawing.faces.length} faces found in the drawing.`;
+    if (out.needsCut) text = 'The object is cut out automatically when you create the model. If there are several objects, crop to one first.';
+    else if (s.mode === 'faces') text = `${source.drawing.faces.length} faces found in the drawing.`;
     else if (!n) text = s.mode === 'layout' ? 'No walls found. Change the wall style or line darkness, or crop to the plan.' : 'No object found. Adjust the background setting, or crop closer.';
     else if (s.mode === 'layout') {
       const style = { solid: 'filled walls', double: 'double-line walls', single: 'single-line walls' }[out.style];
@@ -157,7 +176,7 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
     else text = `${out.main.length === 1 ? '1 shape' : out.main.length + ' shapes'} found.`;
     const skipped = source.type === 'drawing' && Object.entries(source.drawing.skipped).filter(([, c]) => c).map(([t, c]) => `${c} ${t}`).join(', ');
     status(text + (skipped ? ` Not supported and left out: ${skipped}.` : ''));
-    $('cr-create').disabled = s.mode !== 'faces' && !n;
+    $('cr-create').disabled = s.mode !== 'faces' && !n && !out.needsCut;
   }
 
   // --- controls ------------------------------------------------------------------
@@ -197,7 +216,7 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
   function renderControls() {
     syncers = [];
     const box = $('cr-controls'), raster = source.type === 'raster', layout = s.mode === 'layout';
-    const modes = Object.keys(MODES).filter((m) => (m === 'relief' ? raster : m === 'faces' ? !raster && source.drawing.faces.length : raster || source.drawing.paths.length));
+    const modes = Object.keys(MODES).filter((m) => (m === 'full' ? raster && PHOTO_AI : m === 'relief' ? raster : m === 'faces' ? !raster && source.drawing.faces.length : raster || source.drawing.paths.length));
     const cards = el('div', { className: 'cr-modes' }, ...modes.map((m) => {
       const b = el('button', { type: 'button', textContent: MODES[m].label, className: m === s.mode ? 'on' : '' });
       b.setAttribute('aria-pressed', m === s.mode);
@@ -256,11 +275,24 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
         metres('Window top', 'windowTop', 1, 3.5),
         check('Add door panels', () => s.doorPanels, (v) => { s.doorPanels = v; }),
         el('p', { className: 'hint', textContent: 'Green is a door, blue is a window, dashed is an open gap. If one is wrong, pick “Doors & windows” above the drawing and click it to change it. Heights are not on a plan, so set them here.' })));
+    } else if (s.mode === 'full') {
+      const note = el('p', { className: 'hint' });
+      const sync = () => { note.textContent = `${saved.full ? 'The AI model is on this device.' : `The first time, this downloads an AI model of ${megabytes(CUTOUT, SHAPE)} MB, so use Wi-Fi.`} Creating takes from a few seconds to about three minutes, depending on your computer. Your picture stays on this device.`; };
+      syncers.push(sync); sync();
+      list.push(section('Shape',
+        slider('Photo taken from above', { min: 0, max: 80, step: 5, get: () => s.tilt, set: (v) => { s.tilt = v; }, show: (v) => `${v}°` }),
+        el('p', { className: 'hint', textContent: 'If the model leans back, raise this until it stands upright.' }),
+        el('p', { className: 'cr-note warn', textContent: 'The sides and back are an estimate. Set “Longest side” to the real size, but do not take measurements from the parts the photo does not show.' }), note));
     } else if (raster && s.mode !== 'relief') {
+      const cut = el('button', { type: 'button' });
+      const sync = () => { cut.textContent = savedCut(source, s) ? 'Cut out with AI ✓' : `Cut out with AI${saved.cut ? '' : ` (${megabytes(CUTOUT)} MB, first time only)`}`; cut.disabled = !!savedCut(source, s); };
+      syncers.push(sync); sync();
+      cut.addEventListener('click', () => photoWork(async (say) => { await findObject(say); s.tolerance = null; }));
       list.push(section('Outline',
+        PHOTO_AI && cut,
         slider('Background removal', { min: 2, max: 80, step: 1, get: () => Math.round(s.tolerance ?? out?.autoTolerance ?? 20), set: (v) => { s.tolerance = v; }, show: (v) => `${v}` }),
         check('Cut out holes', () => s.keepHoles, (v) => { s.keepHoles = v; }),
-        el('p', { className: 'hint', textContent: 'Works best with a plain background that contrasts with the object.' })));
+        el('p', { className: 'hint', textContent: PHOTO_AI ? 'If the background is busy, use “Cut out with AI”.' : 'Works best with a plain background that contrasts with the object.' })));
     }
     if (s.mode === 'part') list.push(section('Shape',
       slider('Thickness', { min: 0.005, max: 1, step: 0.005, get: () => s.depth, set: (v) => { s.depth = v; }, show: (v) => `${round(v * (s.size ?? (out?.metres ? nativeSize(out) : 0.3)) * 100)} cm` }),
@@ -468,8 +500,64 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
     update(true);
   });
 
+  // --- photo models -----------------------------------------------------------------
+  function nameButton() {
+    if (working) return;
+    $('cr-create').textContent = s?.mode === 'full' && !saved.full ? `Create 3D (${megabytes(CUTOUT, SHAPE)} MB download)` : 'Create 3D';
+  }
+  // Runs one job with the controls locked; the main button cancels it
+  async function photoWork(task) {
+    const started = performance.now(), lock = (on) => { working = on; $('cr-controls').inert = $('cr-tools').inert = on; canvas.inert = on; };
+    let text = 'Starting…', gone = false;
+    const show = () => status(`${text} ${Math.round((performance.now() - started) / 1000)} s`);
+    const STAGES = { download: 'Downloading the AI model, first time only:', cut: 'Finding the object…', shape: 'Working out the 3D shape. This can take two minutes…', 'shape-fast': 'Working out the 3D shape…', surface: 'Building the surface:', texture: 'Painting the model…' };
+    const say = (stage, p) => { text = stage === 'download' && saved.full ? 'Loading the AI model…' : STAGES[stage] + (p === undefined ? '' : ` ${Math.floor(p * 100)}%`); show(); };
+    lock(true);
+    $('cr-create').textContent = 'Cancel';
+    $('cr-create').disabled = false;
+    const clock = setInterval(show, 1000);
+    try { await task(say); } catch (err) {
+      gone = true;
+      if (!err.cancelled) { console.error(err); onError?.(err); }
+      status(err.message);
+    } finally {
+      clearInterval(clock);
+      lock(false);
+      await checkSaved();
+      nameButton();
+      if (!gone && dialog.open && source) update(true); else $('cr-create').disabled = false;
+    }
+  }
+  async function findObject(say) {
+    if (!savedCut(source, s)) saveCut(source, s, await cutOutObject(croppedPicture(source, s), say));
+    out = computeOutlines(source, s);
+    draw();
+  }
+  const createFull = () => photoWork(async (say) => {
+    const src = source;
+    if (out?.needsCut) await findObject(say);
+    if (!out.main.length) throw new Error('No object was found in the picture. Crop closer to it and try again.');
+    const key = JSON.stringify([s.crop, s.erased]);
+    if (src.full?.key !== key) {
+      const { image, alpha } = objectPicture(src, s, out);
+      src.full = { key, ...await photoTo3D(image, alpha, unwrap, say) };
+    }
+    if (source !== src || !dialog.open) return;
+    const geometry = src.full.geometry.clone(), size = s.size ?? 0.3;
+    geometry.scale(size, size, size);
+    geometry.rotateX((-s.tilt * Math.PI) / 180);
+    geometry.computeBoundingBox();
+    const b = geometry.boundingBox;
+    geometry.translate(-(b.min.x + b.max.x) / 2, -b.min.y, -(b.min.z + b.max.z) / 2);
+    await onModel({ parts: [{ geometry, slot: 0 }], slots: [{ name: 'Photo', photo: true }], canvas: src.full.canvas, name: fileName });
+    dialog.close();
+  });
+  dialog.addEventListener('close', cancelPhotoJob);
+
   // --- wiring ----------------------------------------------------------------------
   async function create() {
+    if (working) return cancelPhotoJob();
+    if (s.mode === 'full') return createFull();
     $('cr-create').disabled = true;
     status('Building…');
     await new Promise((r) => setTimeout(r, 30));
