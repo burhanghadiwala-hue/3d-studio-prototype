@@ -570,13 +570,16 @@ async function exportGLB() {
     mesh.userData = { materialIds: state.slots.map((s, i) => ({ index: i, name: s.name, material: s.materialId })) };
     const glb = await new GLTFExporter().parseAsync(mesh, { binary: true, maxTextureSize: 2048 });
     const blob = new Blob([glb], { type: 'model/gltf-binary' });
-    // hosted on claude.ai the page has to ask the viewer before saving a file
+    // hosted on claude.ai the page has to ask the viewer before saving, and .glb must go inside a .zip
     const downloads = await window.claude?.use?.('downloads');
     if (downloads) {
-      try { await downloads.save({ filename: 'model.glb', data: blob }); } catch (err) { console.warn(err); toast('The file was not saved.'); return; }
-      toast(`Exported model.glb (${(blob.size / 1e6).toFixed(1)} MB, ${state.slots.length} materials)`);
+      const { zipSync } = await import('three/addons/libs/fflate.module.js');
+      const zip = zipSync({ 'model.glb': new Uint8Array(glb) }, { level: 6 });
+      try { await downloads.save({ filename: 'model.zip', data: zip }); } catch (err) { console.warn(err); toast(err?.code === 'declined' ? 'The file was not saved.' : `The file could not be saved (${err?.code ?? 'unknown reason'}).`); return; }
+      toast('Exported model.zip. Unzip it to get model.glb.');
       return;
     }
+    if (window.claude?.use) { toast('Saving files is not available in this view. Open the page on claude.ai while signed in.'); return; }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'model.glb';
