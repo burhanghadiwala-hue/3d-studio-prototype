@@ -19,7 +19,9 @@ Then open http://localhost:5173. A demo chair loads automatically.
 
 `npm run build` makes `dist/`, which works on any static web host and in any sub-folder. `npm run build:hosted` makes `dist-hosted/`, which also includes the AI depth model (73 MB in total), so the app loads nothing from other sites.
 
-**GitHub Pages:** `.github/workflows/pages.yml` tests, builds and publishes `main` on every change. Turn it on once under Settings > Pages > Source: **GitHub Actions**. The address is https://burhanghadiwala-hue.github.io/3d-studio-prototype/.
+**Netlify:** import this repository at https://app.netlify.com/start. `netlify.toml` holds the build settings. Netlify then tests, builds and publishes `main` on every change.
+
+**GitHub Pages (alternative):** turn it on under Settings > Pages > Source: **GitHub Actions**, then run the "Publish to GitHub Pages" workflow by hand from the Actions tab.
 
 ## What you can do
 
