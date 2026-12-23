@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
@@ -12,6 +13,8 @@ import { Unwrapper, CHART_PRESETS } from './unwrap/index.js';
 import { MaterialLibrary, makeCheckerTexture } from './materials.js';
 import { mergeParts, normalizeGeometry, makeChair, makeStressModel, Connectivity } from './geometry.js';
 import { UVView, findTriAtUV } from './uvview.js';
+import { setupCreateDialog } from './create/dialog.js';
+import { canCreateFrom } from './create/sources.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -72,6 +75,7 @@ const state = {
   conn: null,
   undo: [],
   lastUnwrapMs: null,
+  realScale: null,      // editor units per metre, when the real size is known
 };
 
 let displayMesh = null;   // geometry with an index sorted by Material ID + groups
@@ -157,8 +161,9 @@ function applyView() {
 // ---------------------------------------------------------------------------
 // Loading models
 // ---------------------------------------------------------------------------
-function setModel({ geometry, faceSlot, slots }) {
-  normalizeGeometry(geometry);
+function setModel({ geometry, faceSlot, slots, metres = false }) {
+  const scale = normalizeGeometry(geometry);
+  state.realScale = metres ? scale : null;
   if (state.geo) state.geo.disposeBoundsTree?.();
   state.geo = geometry;
   state.faceSlot = faceSlot;
@@ -175,8 +180,12 @@ function setModel({ geometry, faceSlot, slots }) {
 function frameModel() {
   const s = state.geo.boundingSphere;
   controls.target.copy(s.center);
-  const dist = s.radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.05;
-  camera.position.copy(s.center).add(new THREE.Vector3(0.55, 0.4, 0.75).normalize().multiplyScalar(dist));
+  // fit the narrower of the two view angles, and look further down on wide flat models such as floor plans
+  const half = THREE.MathUtils.degToRad(camera.fov / 2);
+  const dist = (s.radius / Math.sin(Math.min(half, Math.atan(Math.tan(half) * camera.aspect)))) * 1.05;
+  const box = state.geo.boundingBox;
+  const flat = (box.max.y - box.min.y) < 0.4 * Math.min(box.max.x - box.min.x, box.max.z - box.min.z);
+  camera.position.copy(s.center).add(new THREE.Vector3(0.55, flat ? 1.25 : 0.4, 0.75).normalize().multiplyScalar(dist));
   camera.near = dist / 100; camera.far = dist * 20;
   camera.updateProjectionMatrix();
 }
@@ -203,8 +212,12 @@ async function loadFile(file) {
       root = (await gltfLoader.parseAsync(buf, '')).scene;
     } else if (ext === 'obj') {
       root = new OBJLoader().parse(await file.text());
+    } else if (ext === 'stl') {
+      const g = new STLLoader().parse(await file.arrayBuffer());
+      g.rotateX(-Math.PI / 2); // STL files are normally Z up
+      root = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ name: 'Body', color: 0xb8bcc4, roughness: 0.5 }));
     } else {
-      throw new Error('Unsupported file type. Use GLB, glTF or OBJ (FBX comes through the server converter).');
+      throw new Error('Unsupported file type. Use GLB, glTF, OBJ or STL (FBX comes through the server converter).');
     }
     root.updateMatrixWorld(true);
 
@@ -484,6 +497,61 @@ function undo() {
 }
 
 // ---------------------------------------------------------------------------
+// Create 3D from pictures, PDFs and CAD files
+// ---------------------------------------------------------------------------
+let createdMaterials = []; // photo and CAD colours of the last created model
+
+function setCreatedModel(parts, slots) {
+  const merged = mergeParts(parts);
+  parts.forEach((p) => p.geometry.dispose());
+  library.entries = library.entries.filter((e) => !createdMaterials.includes(e));
+  createdMaterials = [];
+  merged.slots = slots.map(({ name, materialId, material }) => {
+    if (!material) return { name, materialId };
+    const entry = library.addImported(material, name);
+    createdMaterials.push(entry);
+    return { name, materialId: entry.id };
+  });
+  state.view = 'pbr';
+  setModel({ ...merged, metres: true });
+}
+
+const createDialog = setupCreateDialog({
+  dialog: $('create-dialog'),
+  onModel: ({ parts, slots, canvas: picture, name }) => {
+    const withPhoto = slots.map((s) => {
+      if (!s.photo) return s;
+      const map = new THREE.CanvasTexture(picture);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.wrapS = map.wrapT = THREE.RepeatWrapping;
+      map.anisotropy = 8;
+      return { name: s.name, material: new THREE.MeshStandardMaterial({ map, roughness: 0.75 }) };
+    });
+    setCreatedModel(parts, withPhoto);
+    toast(`Created a 3D model from ${name}. Press “Create 3D…” to go back and adjust it.`);
+  },
+  onSolids: (meshes, name) => withBusy(`Building ${name}…`, async () => {
+    const slots = [], slotOf = new Map();
+    const parts = meshes.map((m) => {
+      const key = m.color ? m.color.map((c) => c.toFixed(3)).join() : 'default';
+      if (!slotOf.has(key)) {
+        slotOf.set(key, slots.length);
+        const color = m.color ? new THREE.Color().setRGB(...m.color, THREE.SRGBColorSpace) : new THREE.Color(0xb8bcc4);
+        slots.push({ name: m.name && !slots.some((s) => s.name === m.name) ? m.name : `Colour ${slots.length + 1}`, material: new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.1 }) });
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(m.position, 3));
+      if (m.normal) g.setAttribute('normal', new THREE.BufferAttribute(m.normal, 3));
+      g.setIndex(new THREE.BufferAttribute(m.index, 1));
+      g.rotateX(-Math.PI / 2); // CAD is Z up
+      return { geometry: g, slot: slotOf.get(key) };
+    });
+    setCreatedModel(parts, slots);
+    toast(`Opened ${name}: ${meshes.length} ${meshes.length === 1 ? 'part' : 'parts'}, ${fmt(triCount())} triangles.`);
+  }),
+});
+
+// ---------------------------------------------------------------------------
 // Export
 // ---------------------------------------------------------------------------
 async function exportGLB() {
@@ -497,6 +565,7 @@ async function exportGLB() {
     });
     const mesh = new THREE.Mesh(displayMesh.geometry, mats);
     mesh.name = 'Model';
+    if (state.realScale) mesh.scale.setScalar(1 / state.realScale); // glTF is in metres
     mesh.userData = { materialIds: state.slots.map((s, i) => ({ index: i, name: s.name, material: s.materialId })) };
     const glb = await new GLTFExporter().parseAsync(mesh, { binary: true, maxTextureSize: 2048 });
     const blob = new Blob([glb], { type: 'model/gltf-binary' });
@@ -615,7 +684,10 @@ function renderStats() {
   if (!g) { $('stats').textContent = ''; return; }
   const uv = g.attributes.uv ? 'UVs ✓' : 'no UVs';
   const t = state.lastUnwrapMs != null ? ` · unwrap ${(state.lastUnwrapMs / 1000).toFixed(1)} s` : '';
-  $('stats').innerHTML = `${fmt(triCount())} tris · ${fmt(g.attributes.position.count)} verts · ${uv}${t}<br><span id="fps"></span>`;
+  const b = g.boundingBox;
+  const metres = (v) => { const m = v / state.realScale; return m >= 1 ? `${m.toFixed(2)} m` : `${(m * 100).toFixed(1)} cm`; };
+  const size = state.realScale && b ? ` · ${metres(b.max.x - b.min.x)} × ${metres(b.max.z - b.min.z)} × ${metres(b.max.y - b.min.y)} high` : '';
+  $('stats').innerHTML = `${fmt(triCount())} tris · ${fmt(g.attributes.position.count)} verts · ${uv}${t}${size}<br><span id="fps"></span>`;
 }
 
 const fmt = (n) => n.toLocaleString('en-US');
@@ -680,6 +752,7 @@ canvas.addEventListener('pointerup', (e) => {
 });
 
 $('file-input').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) loadFile(f); e.target.value = ''; });
+$('btn-create').addEventListener('click', () => createDialog.show());
 $('demo-select').addEventListener('change', (e) => { if (e.target.value) loadDemo(e.target.value); e.target.value = ''; });
 $('btn-unwrap').addEventListener('click', () => runUnwrap(false));
 $('btn-repack').addEventListener('click', () => runUnwrap(true));
@@ -723,14 +796,17 @@ $('texset-input').addEventListener('change', async (e) => {
   });
 });
 
-// drag & drop: model files or texture sets
+// drag & drop: model files, texture sets, or anything Create 3D can read
 window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', async (e) => {
   e.preventDefault();
   const files = [...e.dataTransfer.files];
-  const model = files.find((f) => /\.(glb|gltf|obj)$/i.test(f.name));
+  const model = files.find((f) => /\.(glb|gltf|obj|stl)$/i.test(f.name));
   if (model) return loadFile(model);
   const images = files.filter((f) => f.type.startsWith('image/'));
+  const textureSet = images.length > 1 || /(basecolor|base_color|albedo|diffuse|rough|metal|normal|_ao[._]|occlusion|emissive)/i.test(images[0]?.name ?? '');
+  const source = files.find(canCreateFrom);
+  if (source && !(images.length && textureSet)) return createDialog.open(source);
   if (images.length) {
     await withBusy('Importing texture set…', async () => {
       const entry = await library.addFromTextureSet(images);
@@ -741,6 +817,7 @@ window.addEventListener('drop', async (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
+  if ($('create-dialog').open) return;
   if (e.target.tagName === 'INPUT') return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
   else if (e.key === 'Escape' && state.geo) { state.selection.fill(0); updateSelection(); }
@@ -780,4 +857,4 @@ renderLibrary();
 loadDemo('chair1');
 
 // expose for automated checks in development
-window.__editor = { state, uvView, countIslands, runUnwrap, selectFrom, assignSelection, setSlotMaterial, exportGLB, loadDemo, undo, addSlot };
+window.__editor = { state, uvView, countIslands, runUnwrap, selectFrom, assignSelection, setSlotMaterial, exportGLB, loadDemo, undo, addSlot, createDialog };
