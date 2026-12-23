@@ -1,10 +1,9 @@
-# Tests, builds and publishes the app to GitHub Pages whenever main changes.
+# Tests, builds and publishes the app to GitHub Pages. Runs only when started by hand,
+# because the public site is on Netlify (see netlify.toml).
 # One-time setup: Settings > Pages > Build and deployment > Source: GitHub Actions.
 name: Publish to GitHub Pages
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
