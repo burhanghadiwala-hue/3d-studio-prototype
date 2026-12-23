@@ -222,7 +222,9 @@ export function buildModel(source, s, o, depthMap = null) {
   return { parts: [{ geometry: g, slot: 0 }], slots: [photo ? { name: 'Photo', photo: true } : { name: 'Body', materialId: 'brushed-steel' }] };
 }
 
-function sampler({ data, width, height }, image, s, o) {
+function sampler({ data: raw, width, height }, image, s, o) {
+  // the estimate carries fine noise that would show as a hammered surface
+  const data = boxBlur(raw, width, height, Math.round(Math.max(width, height) * (s.mode === 'solid' ? 0.012 : 0.003)));
   const inside = [];
   for (let i = 0; i < data.length; i += 7) {
     const x = ((i % width) + 0.5) / width, y = (Math.floor(i / width) + 0.5) / height;
