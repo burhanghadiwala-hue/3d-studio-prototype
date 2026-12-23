@@ -21,5 +21,5 @@ if __name__ == '__main__':
             k = min(.998, i / (i + 20))
             for a, b in zip(ema.state_dict().values(), m.state_dict().values()): a.lerp_(b, 1 - k) if a.dtype.is_floating_point else a.copy_(b)
         if i % 100 == 0: print(i, round(run, 4), 'dice', [round(1 - v, 3) for v in dice.tolist()], f'{time.time() - t:.0f}s', flush=True)
-        if i % 500 == 499 or i == N - 1: torch.save(ema.state_dict(), 'm.tmp'); os.replace('m.tmp', 'm.pt')
+        if i % 500 == 499 or i == N - 1: torch.save(ema.state_dict(), 'm.tmp'); os.replace('m.tmp', 'm.pt'); torch.save(ema.state_dict(), f'k{i + 1}.pt')
     print('END')

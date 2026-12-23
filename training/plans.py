@@ -64,7 +64,7 @@ def hatch(shape, k):
 
 def furniture(d, r, lines):
     """symbols that must not be taken for walls"""
-    x, y, w, h = r; c = R.choice([None, None, 120, 160])
+    x, y, w, h = r; c = R.choice([None, None, None, 100, 150])
     def spot(a, b):
         if a > w - .3 or b > h - .3: return None
         q = R.choice('nsewm'); return (x + (.12 if q == 'w' else w - a - .12 if q == 'e' else U(.12, w - a - .12)), y + (.12 if q == 'n' else h - b - .12 if q == 's' else U(.12, h - b - .12)))
@@ -212,12 +212,27 @@ def make():
             if st == 'layer':
                 e = max(1, int(U(.03, .3) * te * k)); mm = cv2.erode(m, np.ones((2 * e + 1,) * 2, np.uint8)); cs, _ = cv2.findContours(mm, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE); cv2.drawContours(d.im, cs, -1, d.ink, 1, cv2.LINE_AA)
                 if P(.5) and mm.any(): hh = hatch(m.shape, k); d.im[mm > 0] = np.minimum(d.im, hh)[mm > 0]
+    def bands(m):
+        # outer wall built up in layers seen from outside: brick, air, insulation, board
+        house = np.zeros_like(m)
+        for q in parts: a, b = d.p(q[0] - te / 2, q[1] - te / 2), d.p(q[0] + q[2] + te / 2, q[1] + q[3] + te / 2); cv2.rectangle(house, a, b, 255, -1)
+        ds_ = cv2.distanceTransform(cv2.copyMakeBorder(house, 1, 1, 1, 1, cv2.BORDER_CONSTANT), cv2.DIST_L2, 3)[1:-1, 1:-1]; T = max(4., te * k); cuts = np.sort([U(.1, .9) for _ in range(R.randint(1, 3))]) * T; lo = 0; d.im[m > 0] = 255; edge = R.choice([None, None, 100, 150])
+        for hi in [*cuts, T * 3]:
+            z = (m > 0) & (ds_ >= lo) & (ds_ < hi); f = R.choice(['none', 'none', 'hatch', 'hatch', 'hatch', 'grey', 'dash'])
+            if f == 'hatch': d.im[z] = hatch(m.shape, k)[z]
+            if f == 'grey': d.im[z] = int(U(60, 220))
+            if f == 'dash':
+                g = max(4, int(U(.1, .5) * k)); yy, xx = np.nonzero(z); on = ((xx + yy) // g) % 2 == 0; d.im[yy[on], xx[on]] = R.choice([0, 90, 150])
+            if lo and P(.85): zz = z & (ds_ < lo + max(1, thin0)); d.im[zz] = d.ink if edge is None else edge
+            lo = hi
+        if P(.85): cs, _ = cv2.findContours(m, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE); cv2.drawContours(d.im, cs, -1, d.ink if edge is None else edge, d.lw, cv2.LINE_AA)
     A = R.choice(['solid', 'solid', 'double', 'double', 'hatch', 'hatch', 'grey', 'layer', 'layer']); B = A if P(.5) else R.choice(['solid', 'double', 'double', 'hatch', 'grey'])
     e1 = cv2.bitwise_and(wall, cv2.dilate(ext, np.ones((3, 3), np.uint8)))
-    if A == B: style(wall, A)
+    if P(.3): style(cv2.bitwise_and(wall, cv2.bitwise_not(e1)), R.choice(['solid', 'double', 'double', 'double', 'hatch', 'grey'])); bands(e1)
+    elif A == B: style(wall, A)
     else: style(cv2.bitwise_and(wall, cv2.bitwise_not(e1)), B); style(e1, A)
     # openings
-    thin = max(1, d.lw - 1); ds, ws = R.randrange(5), R.randrange(6); dc = R.choice([None, None, 110]); jamb = P(.5); leaf = U(.02, .05)
+    thin = max(1, d.lw - 1); ds, ws = R.randrange(5), R.randrange(6); dc = R.choice([None, None, None, 110, 170]); jamb = P(.5); leaf = U(.02, .05)
     for door, A, B, t, u in ops:
         nrm = np.array([-u[1], u[0]]) * R.choice([1, -1]); o = np.hypot(*(B - A)); L = lambda p, q, c=dc, w=thin: d.line(tuple(p), tuple(q), c, w)
         if jamb or P(.1):
