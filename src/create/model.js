@@ -6,6 +6,7 @@ import { scaleFromDoors, quarterArc } from './scale.js';
 import { openingParts, extrudeUp, floorSlab, extrudePart, revolve, inflate, relief, facesGeometry } from './build.js';
 
 export const MODES = {
+  full: { label: 'Full 3D', hint: 'Photo of one object. AI rebuilds the whole shape, with an estimate of the back and sides.' },
   layout: { label: 'Layout', hint: 'Floor plan or site layout. Walls are found and raised to height.' },
   part: { label: 'Flat part', hint: 'Logo, sign, bracket or profile. The outline gets a thickness.' },
   round: { label: 'Turned', hint: 'Vase, bottle, lamp or table leg. The outline is spun around its axis.' },
@@ -20,7 +21,7 @@ export const DEFAULTS = {
   metresPerPx: null, unit: null, size: null,
   wallStyle: 'auto', wallHeight: 2.7, thickness: 0.12, maxWall: 0.35, objectHeight: 0.75, floor: 'drawing',
   exact: true, openings: true, openingEdits: [], doorHeight: 2.1, sill: 0.9, windowTop: 2.1, doorPanels: true,
-  roles: {}, depth: 0.1, bevel: true, axis: 'centre', fullness: 1, reliefHeight: 0.12, smooth: 0.008, invert: false, aiDepth: false,
+  roles: {}, depth: 0.1, bevel: true, axis: 'centre', fullness: 1, reliefHeight: 0.12, smooth: 0.008, invert: false, aiDepth: false, tilt: 0,
 };
 
 const WALLS = /wall|mur|wand|muro|pared|parede|muur|vegg|стен/i;
@@ -53,7 +54,21 @@ export function guessMode(source) {
     if (a < 128 || lo > 215) paper++;
     if (hi - lo < 24) grey++;
   }
-  return paper > n * 0.55 && grey > n * 0.9 ? 'layout' : 'solid';
+  return paper > n * 0.55 && grey > n * 0.9 && !shaded(source.image) ? 'layout' : 'full';
+}
+
+// Product shots on white look like drawings by colour, but their surfaces change tone; walls and lines are flat ink.
+function shaded({ width: w, height: h, data }) {
+  const r = Math.max(2, Math.round(Math.max(w, h) * 0.006)), step = Math.max(1, Math.round(Math.max(w, h) / 400));
+  const tone = (x, y) => { const i = (y * w + x) * 4; return data[i + 3] < 128 ? 255 : (data[i] + data[i + 1] + data[i + 2]) / 3; };
+  let n = 0, sum = 0, squares = 0, all = 0;
+  for (let y = r; y < h - r; y += step) for (let x = r; x < w - r; x += step) {
+    const v = tone(x, y);
+    all++;
+    if (v > 235 || [tone(x - r, y), tone(x + r, y), tone(x, y - r), tone(x, y + r)].some((t) => t > 235)) continue;
+    n++; sum += v; squares += v * v;
+  }
+  return n > all * 0.03 && Math.sqrt(squares / n - (sum / n) ** 2) > 22;
 }
 
 // A plain picture carries no scale. Try typical building sizes and keep the one at which
@@ -108,8 +123,15 @@ function cropped(image, crop) {
 }
 
 const cache = new WeakMap();
+const cutKey = (s) => JSON.stringify(s.crop);
+// Object found by AI in the current crop (see photo3d.js), 0..1 per pixel
+export const savedCut = (source, s) => source.cuts?.get(cutKey(s));
+export function saveCut(source, s, mask) { (source.cuts ??= new Map()).set(cutKey(s), mask); }
+export const croppedPicture = (source, s) => cropped(source.image, s.crop).image;
+
 function prepared(source, s, what) {
-  const key = `${what}:${JSON.stringify(s.crop)}`;
+  const cut = what === 'bg' && savedCut(source, s);
+  const key = `${what}:${!!cut}:${JSON.stringify(s.crop)}`;
   if (!cache.has(source)) cache.set(source, new Map());
   const c = cache.get(source);
   if (!c.has(key)) {
@@ -117,7 +139,7 @@ function prepared(source, s, what) {
     const { image, ox, oy } = cropped(source.image, s.crop);
     const base = { ox, oy, w: image.width, h: image.height };
     if (what === 'ink') { const { field } = inkField(image); c.set(key, { ...base, field, auto: Math.min(0.7, Math.max(0.12, otsu(field))) }); }
-    else c.set(key, { ...base, bg: backgroundDistance(image) });
+    else c.set(key, { ...base, image, bg: cut ? { dist: cut.map((v) => v * 100), auto: 50, alpha: true } : backgroundDistance(image) });
   }
   return c.get(key);
 }
@@ -156,14 +178,29 @@ export function computeOutlines(source, s) {
     return { ...base, ...layoutOutlines(R, { ink, inkWidth, drawn: { pixels: { at, cell: m } }, tolerance: 1.6 * m }, [], s, toWorld), autoThreshold: p.auto };
   }
   const p = prepared(source, s, 'bg');
+  if (s.mode === 'full' && !p.bg.alpha) return { ...base, main: [], hidden: [], needsCut: true };
   const field = silhouetteField(p.bg, p.w, p.h, s.tolerance ?? p.bg.auto, s.keepHoles);
   const rings = traceField(field, p.w, p.h, 0.5, 0.5, 30).map((r) => r.map(([x, y]) => toWorld(x + p.ox, y + p.oy)));
   // trim a few pixels so the photo's background does not bleed onto the edge
-  let shapes = R.shapes(R.offset(R.fromRings(rings), s.mode === 'part' ? -1.2 : -3));
+  let shapes = R.shapes(R.offset(R.fromRings(rings), { part: -1.2, full: -0.5 }[s.mode] ?? -3));
   const size = (q) => { const b = bounds([q.outer]); return (b.x1 - b.x0) * (b.y1 - b.y0); };
   const biggest = Math.max(0, ...shapes.map(size));
   shapes = shapes.filter((q) => size(q) > biggest * 0.004);
   return { ...base, ...erase(shapes, s, toWorld), autoTolerance: p.bg.auto };
+}
+
+// The picture and how much of each pixel belongs to the object, for the "Full 3D" networks
+export function objectPicture(source, s, o) {
+  const { image, bg, w, h, ox, oy } = prepared(source, s, 'bg');
+  const alpha = bg.dist.map((v) => v / 100);
+  for (const q of o.hidden) {
+    const b = bounds([q.outer]), [x0, y0] = o.toView(b.x0, b.y1), [x1, y1] = o.toView(b.x1, b.y0);
+    for (let y = Math.max(0, Math.floor(y0 - oy) - 3); y < Math.min(h, y1 - oy + 3); y++) for (let x = Math.max(0, Math.floor(x0 - ox) - 3); x < Math.min(w, x1 - ox + 3); x++) {
+      const p = o.toWorld(x + ox + 0.5, y + oy + 0.5);
+      if (alpha[y * w + x] && !o.main.some((m) => pointInShape(p[0], p[1], m))) alpha[y * w + x] = 0;
+    }
+  }
+  return { image, alpha };
 }
 
 function erase(shapes, s, toWorld) {

@@ -26,10 +26,20 @@ async function fromNetwork(req, cache) {
   return res;
 }
 
+// These two headers let the AI models use every processor core. Adding them here works on any host.
+async function isolated(answer) {
+  const res = await answer;
+  if (res.type !== 'basic' && res.type !== 'default' || res.redirected || !res.body) return res;
+  const headers = new Headers(res.headers);
+  headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+  headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || !req.url.startsWith(scope) || req.headers.has('range')) return;
-  e.respondWith((async () => {
+  e.respondWith(isolated((async () => {
     const cache = await caches.open(CACHE);
     if (current.has(req.url)) return (await cache.match(req.url)) ?? fromNetwork(req, cache); // versioned: never changes
     try { return await fromNetwork(req, cache); } catch (err) {
@@ -37,5 +47,5 @@ self.addEventListener('fetch', (e) => {
       if (hit) return hit;
       throw err;
     }
-  })());
+  })()));
 });

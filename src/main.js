@@ -520,6 +520,7 @@ function setCreatedModel(parts, slots) {
 
 const createDialog = setupCreateDialog({
   dialog: $('create-dialog'),
+  unwrap: (g) => unwrapper.unwrap(g, { preset: 'seams' }),
   onModel: ({ parts, slots, canvas: picture, name }) => {
     const withPhoto = slots.map((s) => {
       if (s.glass) return { name: s.name, material: new THREE.MeshStandardMaterial({ color: 0xbfe0ea, roughness: 0.05, metalness: 0.1, transparent: true, opacity: 0.35 }) };

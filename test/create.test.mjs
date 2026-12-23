@@ -7,7 +7,8 @@ import { drawingFromDxf } from '../src/create/drawing.js';
 import { traceField, ringArea, inkField, otsu, backgroundDistance, silhouetteField } from '../src/create/trace.js';
 import { Region, findWalls, findFloor, chainLoops, bounds, pointInShape } from '../src/create/shapes.js';
 import { readLength, readScaleNote, scaleFromDimensions, quarterArc } from '../src/create/scale.js';
-import { computeOutlines, guessUnit, guessRoles, drawingFrame, buildModel, DEFAULTS } from '../src/create/model.js';
+import { computeOutlines, guessMode, saveCut, objectPicture, guessUnit, guessRoles, drawingFrame, buildModel, DEFAULTS } from '../src/create/model.js';
+import { RADIUS, frameObject, planeFeatures, sampleField, surfaceNets, dropSpecks, smooth, fitToPhoto, bakeTexture } from '../src/create/full3d.js';
 import { extrudeUp, extrudePart, revolve, inflate, relief } from '../src/create/build.js';
 
 const near = (a, b, rel, msg) => assert.ok(Math.abs(a - b) <= Math.abs(b) * rel, `${msg ?? ''} got ${a}, expected ${b} ±${rel * 100}%`);
@@ -69,7 +70,7 @@ function plan(kind) {
   const { field } = inkField(im);
   const rings = traceField(field, 600, 500, otsu(field)).map((r) => r.map(([x, y]) => [x / 50, -y / 50]));
   const R = new Region(12);
-  return { R, ink: R.fromRings(rings), inkWidth: kind === 'single' ? 0.04 : 0.02 };
+  return { im, R, ink: R.fromRings(rings), inkWidth: kind === 'single' ? 0.04 : 0.02 };
 }
 for (const kind of ['solid', 'double', 'single']) {
   test(`finds ${kind} walls, ignores text, and lays a floor through the door gap`, () => {
@@ -188,4 +189,81 @@ test('a click can change a door into a window or solid wall', () => {
   assert.ok(f);
   const types = (type) => computeOutlines(source, { ...base, openingEdits: [{ at, type }] }).openings.map((q) => q.type).sort().join();
   assert.equal(types('window'), 'door,window,window,window'); assert.equal(types('wall'), 'door,wall,window,window');
+});
+
+// --- Full 3D (the networks are replaced by a known shape) ---
+const ball = (r, at = [0, 0, 0]) => async (p, n) => ({ density: Float32Array.from({ length: n }, (_, i) => 25 * Math.exp(20 * (r - Math.hypot(p[i * 3] - at[0], p[i * 3 + 1] - at[1], p[i * 3 + 2] - at[2])))) });
+const asGeometry = (m) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(m.positions, 3)); g.setIndex(new THREE.BufferAttribute(m.index, 1)); return g; };
+
+test('full 3D: the surface is closed, faces outwards and has the right size', async () => {
+  const mesh = smooth(dropSpecks(surfaceNets(await sampleField(ball(0.5), 32))));
+  const { vol, open } = solid(asGeometry(mesh));
+  assert.equal(open, 0);
+  near(vol, (4 / 3) * Math.PI * 0.125, 0.02);
+  // an object that reaches past the cube is still closed
+  const cut = solid(asGeometry(surfaceNets(await sampleField(ball(0.5, [0.6, 0, 0]), 32))));
+  assert.equal(cut.open, 0); assert.ok(cut.vol > 0);
+});
+
+test('full 3D: specks are dropped', async () => {
+  const a = ball(0.5, [0, 0.2, 0]), b = ball(0.03, [0, -0.7, 0]);
+  const both = async (p, n) => { const [x, y] = await Promise.all([a(p, n), b(p, n)]); return { density: x.density.map((v, i) => Math.max(v, y.density[i])) }; };
+  const raw = surfaceNets(await sampleField(both, 48)), kept = dropSpecks(raw);
+  assert.ok(kept.index.length < raw.index.length);
+  near(solid(asGeometry(kept)).vol, (4 / 3) * Math.PI * 0.125, 0.03);
+});
+
+test('full 3D: triplane features are read at the right place', () => {
+  const planes = new Float32Array(3 * 40 * 64 * 64);
+  // channel 0 of each plane holds the column, channel 1 the row
+  for (let k = 0; k < 3; k++) for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) { planes[(k * 40) * 4096 + y * 64 + x] = x; planes[(k * 40 + 1) * 4096 + y * 64 + x] = y; }
+  const px = (v) => ((v / RADIUS + 1) * 64 - 1) / 2, f = planeFeatures(planes, Float32Array.of(0.1, -0.3, 0.5), 1);
+  [[0.1, -0.3], [0.1, 0.5], [-0.3, 0.5]].forEach(([u, v], k) => { near(f[k * 40], px(u), 1e-4); near(f[k * 40 + 1], px(v), 1e-4); });
+});
+
+test('full 3D: the model lines up with the photo and takes its colours', async () => {
+  // 400 x 300 photo: a disc, red on the left and blue on the right
+  const im = image(400, 300), alpha = new Float32Array(400 * 300);
+  for (let y = 0; y < 300; y++) for (let x = 0; x < 400; x++) if (Math.hypot(x + 0.5 - 250, y + 0.5 - 140) < 80) { alpha[y * 400 + x] = 1; im.rect(x, y, x + 1, y + 1, x < 250 ? [220, 30, 30] : [30, 30, 220]); }
+  const { input, mask, frame } = frameObject(im, alpha);
+  near(frame.side, 160 / 0.85, 0.01); near(frame.x + frame.side / 2, 250, 0.01);
+  assert.equal(input[0], 0.5); // grey around the object
+  const mesh = surfaceNets(await sampleField(ball(0.5), 72)), n = mesh.positions.length / 3;
+  const model = { ...fitToPhoto(mesh, mask), colors: new Float32Array(n * 3).fill(0.5) };
+  assert.ok(model.iou > 0.95, `overlap ${model.iou}`);
+  const b = new THREE.Box3().setFromArray(model.positions), d = b.getSize(new THREE.Vector3());
+  near(d.x / d.y, 1, 0.03);
+  // give every triangle its own square of the texture and look up colours by position
+  const T = model.index.length / 3, side = Math.ceil(Math.sqrt(T)), size = side * 6, uv = new Float32Array(T * 6), own = new Uint32Array(T * 3).map((_, i) => i);
+  for (let t = 0; t < T; t++) [[0, 0], [1, 0], [0, 1]].forEach(([u, v], k) => uv.set([(t % side + 0.1 + u * 0.8) / side, 1 - ((t / side | 0) + 0.1 + v * 0.8) / side], (t * 3 + k) * 2));
+  const px = bakeTexture(model, uv, own, im, alpha, frame, size);
+  const colour = (t) => { const x = (t % side) * 6 + 2, y = (t / side | 0) * 6 + 2; return [...px.subarray((y * size + x) * 4, (y * size + x) * 4 + 3)]; };
+  let left = 0, right = 0;
+  for (let t = 0; t < T; t++) {
+    const [x, , z] = [0, 1, 2].map((c) => (model.positions[model.index[t * 3] * 3 + c] + model.positions[model.index[t * 3 + 1] * 3 + c] + model.positions[model.index[t * 3 + 2] * 3 + c]) / 3), [r, , bl] = colour(t);
+    if (z > 0.42 && x < -0.05) { left++; assert.ok(r > 180 && bl < 80, `left is ${colour(t)}`); }
+    if (z > 0.42 && x > 0.05) { right++; assert.ok(bl > 180 && r < 80, `right is ${colour(t)}`); }
+    if (z < -0.1) assert.ok(Math.abs(r - bl) < 110, 'the photo must not show on the back');
+  }
+  assert.ok(left > 20 && right > 20);
+});
+
+test('photos: product shots are not taken for plans, and the AI cut-out is used', () => {
+  assert.equal(guessMode({ type: 'raster', kind: 'image', image: plan('solid').im }), 'layout');
+  assert.equal(guessMode({ type: 'raster', kind: 'image', image: plan('double').im }), 'layout');
+  const im = image(600, 500);
+  for (let y = 100; y < 350; y++) im.rect(200, y, 400, y + 1, [60 + (y - 100) / 2, 60 + (y - 100) / 2, 60 + (y - 100) / 2]);
+  const source = { type: 'raster', kind: 'image', image: im };
+  assert.equal(guessMode(source), 'full');
+  const s = { ...DEFAULTS, mode: 'full' };
+  assert.ok(computeOutlines(source, s).needsCut);
+  // two objects found by AI; the one that is removed must not reach the model
+  const mask = new Float32Array(600 * 500);
+  for (let y = 100; y < 350; y++) mask.fill(1, y * 600 + 200, y * 600 + 400);
+  for (let y = 100; y < 200; y++) mask.fill(1, y * 600 + 450, y * 600 + 550);
+  saveCut(source, s, mask);
+  assert.equal(computeOutlines(source, s).main.length, 2);
+  s.erased = [[500, 150]];
+  const { alpha } = objectPicture(source, s, computeOutlines(source, s));
+  assert.equal(alpha[150 * 600 + 300], 1); assert.equal(alpha[150 * 600 + 500], 0); assert.equal(alpha.subarray(0, 600).some(Boolean), false);
 });

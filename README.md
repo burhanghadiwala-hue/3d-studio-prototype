@@ -23,7 +23,7 @@ Then open http://localhost:5173. A demo chair loads automatically.
 
 **GitHub Pages (alternative):** turn it on under Settings > Pages > Source: **GitHub Actions**, then run the "Publish to GitHub Pages" workflow by hand from the Actions tab.
 
-**Install it:** on the public site, press **Install app** in Chrome or Edge. In Safari on a Mac use File > Add to Dock, and on iPhone or iPad use Share > Add to Home Screen. The installed app opens without a connection; features that load extra files (DWG, STEP, PDF, AI depth) work offline once they have been used online.
+**Install it:** on the public site, press **Install app** in Chrome or Edge. In Safari on a Mac use File > Add to Dock, and on iPhone or iPad use Share > Add to Home Screen. The installed app opens without a connection; features that load extra files (DWG, STEP, PDF, the AI models) work offline once they have been used online.
 
 ## What you can do
 
@@ -51,7 +51,8 @@ Press **Create 3D…** or drop a file on the window. Files are read in the brows
 | Floor plan as PDF, picture, DWG or DXF | **Layout**: walls raised to height, a floor with the drawing on it, and furniture from DWG/DXF layers |
 | Logo, sign, bracket, 2D profile | **Flat part**: the outline with a thickness and optional rounded edges |
 | Picture or half profile of a vase, bottle or leg | **Turned**: the outline spun around its axis |
-| Photo of an object on a plain background | **Rounded**: the outline filled out into a solid with the photo on it |
+| Photo of one object | **Full 3D**: AI cuts the object out and rebuilds the whole shape, with the photo as its texture |
+| Photo of an object, without the large download | **Rounded**: the outline filled out into a solid with the photo on it |
 | Any picture | **Relief**: a raised panel |
 | STEP, IGES, BREP | The exact solid, opened directly with its colours |
 
@@ -68,7 +69,8 @@ Use **Doors & windows** above the preview to change an opening between door, win
 
 Limits to know about:
 
-- One photo does not show the back or sides of an object, so **Rounded** is an approximation, not a scan. **Use AI depth** estimates the front from the photo with Depth Anything V2; it downloads a model from huggingface.co the first time.
+- **Full 3D** uses BiRefNet lite and TripoSR, 583 MB together, downloaded from huggingface.co the first time and then kept by the browser. Everything runs on the device: on a graphics card where WebGPU works, otherwise on the processor (1.5 to 3 minutes). It needs about 2 GB of free memory, so phones start on **Rounded** instead. It works on one object at a time; for a photo of a room, crop to one piece. It is left out of `npm run build:hosted`.
+- One photo does not show the back or sides of an object, so those are an estimate in every mode, not a scan. The front matches the photo's outline, and sizes are right only after the real size is entered. **Use AI depth** estimates the front from the photo with Depth Anything V2; it downloads a model from huggingface.co the first time.
 - Heights are not on a plan. Doors, window bottoms and tops, and walls use the heights set in the dialog.
 - Doors and windows are found from gaps in walls, door swings and glass lines. Small or blurred pictures can miss some, and openings that were missed can't be added by hand yet.
 - AutoCAD 3D solids inside a DWG use a closed format and are skipped. Export those as STEP.
