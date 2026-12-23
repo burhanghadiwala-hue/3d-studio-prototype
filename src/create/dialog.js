@@ -1,7 +1,7 @@
 // "Create 3D" dialog: pick a file, check what was detected on a live preview, build the model.
 import { openSource, CREATE_ACCEPT } from './sources.js';
 import { estimateDepth } from './depth.js';
-import { pointInShape } from './shapes.js';
+import { pointInShape, bounds } from './shapes.js';
 import { MODES, DEFAULTS, guessMode, guessRoles, guessUnit, guessPictureScale, drawingFrame, computeOutlines, nativeSize, buildModel } from './model.js';
 
 const UNITS = [['Millimetres', 0.001], ['Centimetres', 0.01], ['Metres', 1], ['Inches', 0.0254], ['Feet', 0.3048]];
@@ -28,6 +28,7 @@ const HTML = `
         <button data-tool="crop" title="Drag a box around the part you want">Crop</button>
         <button data-tool="measure" title="Click two points a known distance apart to set the scale">Set scale</button>
         <button data-tool="erase" title="Click a detected shape to leave it out, click again to bring it back">Remove</button>
+        <button data-tool="opening" title="Click a door or window to change what it is">Doors &amp; windows</button>
       </div>
       <form id="cr-measure" class="cr-measure hidden">
         <label>Real distance <input id="cr-distance" type="number" min="0" step="any" required /></label>
@@ -73,16 +74,18 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
 
   function start(src) {
     source = src;
-    s = { ...DEFAULTS, erased: [], mode: guessMode(src) };
+    s = { ...DEFAULTS, erased: [], openingEdits: [], mode: guessMode(src) };
     if (src.type === 'drawing') {
       src.frame = drawingFrame(src.drawing);
-      s.unit = guessUnit(src, src.frame);
+      src.visible = new Set(src.drawing.layers.filter((l) => l.visible).map((l) => l.name));
+      src.scale = guessUnit(src, src.frame);
+      s.unit = src.scale.unit;
       s.roles = guessRoles(src.drawing.layers);
       if (!Object.values(s.roles).includes('wall')) for (const l of src.drawing.layers) if (l.visible) s.roles[l.name] = 'wall';
       // small drawings are parts, not buildings
       if (s.mode === 'layout' && Math.max(src.frame.w, src.frame.h) * s.unit < 1.5) s.mode = 'part';
-    } else s.metresPerPx = src.paperMetresPerPx ? src.paperMetresPerPx * 100 : 12 / src.image.width;
-    if (src.kind === 'image' && s.mode === 'layout') s.metresPerPx = guessPictureScale(src, s);
+    } else { src.scale ??= { from: 'guess' }; s.metresPerPx = src.scale.metresPerPx ?? 12 / src.image.width; }
+    if (src.kind === 'image' && s.mode === 'layout') { src.scale = guessPictureScale(src, s); s.metresPerPx = src.scale.metresPerPx; }
     $('cr-drop').classList.add('hidden');
     $('cr-work').classList.remove('hidden');
     $('cr-other').classList.remove('hidden');
@@ -124,6 +127,20 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
     }, 120);
   }
 
+  // How far the size can be trusted, in words
+  function scaleNote() {
+    const c = source.scale, pct = (v) => `${round(Math.max(v * 100, 0.1), 1)}%`, unit = (u) => UNITS.find(([, v]) => v === u)?.[0].toLowerCase() ?? 'a custom unit';
+    switch (c?.from) {
+      case 'you': return ['Scale set by you.', true];
+      case 'dimensions': return [`Scale read from ${c.count} dimension${c.count > 1 ? 's' : ''} on the drawing${c.count > 1 ? `, which agree within ${pct(c.spread)}` : '. Check it against one more'}.`, c.count > 1];
+      case 'note': return [`Scale 1:${round(c.note, 1)} read from the drawing. This is only right if the PDF was not resized.`, false];
+      case 'checked': return [`Drawing units are ${unit(c.unit)}, and door widths confirm it.`, true];
+      case 'file': return [`Drawing units are ${unit(c.unit)}, as saved in the file. Check one length to be sure.`, false];
+      case 'doors': return [c.saved ? `The file says ${unit(c.saved)}, but door widths only make sense in ${unit(c.unit)}, so that is used.` : 'Scale estimated from door widths. Set it from a known length for exact sizes.', false];
+      default: return ['The scale is a guess. Use “Set scale” before relying on any size.', false];
+    }
+  }
+
   function describe() {
     const n = out.main.length + (out.objects?.length ?? 0);
     let text;
@@ -132,7 +149,10 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
     else if (s.mode === 'layout') {
       const style = { solid: 'filled walls', double: 'double-line walls', single: 'single-line walls' }[out.style];
       const area = out.floor?.length ? out.R.area(out.floor.map((f) => out.R.toInt(f.outer))) : 0;
-      text = `Found ${style ?? 'objects'}${area ? ` around ${round(Math.abs(area), 1)} m² of floor` : ''}. Check the scale before you create.`;
+      const count = (t) => out.openings?.filter((o) => o.type === t).length ?? 0, many = (c, w) => `${c} ${w}${c === 1 ? '' : 's'}`;
+      const found = [style, count('door') && many(count('door'), 'door'), count('window') && many(count('window'), 'window'), out.objects?.length && many(out.objects.length, 'furniture item')].filter(Boolean);
+      const b = out.main.length ? bounds(out.main.map((q) => q.outer)) : null;
+      text = `Found ${found.join(', ')}.${b ? ` Overall ${(b.x1 - b.x0).toFixed(2)} × ${(b.y1 - b.y0).toFixed(2)} m` : ''}${area ? `, ${round(Math.abs(area), 1)} m² including walls` : ''}. ${scaleNote()[0]}`;
     } else if (s.mode === 'relief') text = 'The whole picture will be used. Crop it to use a part.';
     else text = `${out.main.length === 1 ? '1 shape' : out.main.length + ' shapes'} found.`;
     const skipped = source.type === 'drawing' && Object.entries(source.drawing.skipped).filter(([, c]) => c).map(([t, c]) => `${c} ${t}`).join(', ');
@@ -181,7 +201,7 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
     const cards = el('div', { className: 'cr-modes' }, ...modes.map((m) => {
       const b = el('button', { type: 'button', textContent: MODES[m].label, className: m === s.mode ? 'on' : '' });
       b.setAttribute('aria-pressed', m === s.mode);
-      b.addEventListener('click', () => { s.mode = m; s.size = null; s.erased = []; update(true); });
+      b.addEventListener('click', () => { s.mode = m; s.size = null; s.erased = []; s.openingEdits = []; update(true); });
       return b;
     }));
     const list = [section('What is it?', cards, el('p', { className: 'hint', textContent: MODES[s.mode].hint }))];
@@ -208,24 +228,34 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
     const scale = [];
     if (source.type === 'drawing') {
       const known = UNITS.some(([, v]) => v === s.unit);
-      scale.push(choice('Drawing units', known ? UNITS : [...UNITS, ['Custom', s.unit]], () => s.unit, (v) => { s.unit = +v; s.size = null; }));
+      scale.push(choice('Drawing units', known ? UNITS : [...UNITS, ['Custom', s.unit]], () => s.unit, (v) => { s.unit = +v; s.size = null; source.scale = { from: 'you' }; renderControls(); }));
     } else if (layout) {
       scale.push(source.paperMetresPerPx
-        ? number('Drawing scale 1 :', '', { get: () => round(s.metresPerPx / source.paperMetresPerPx, 1), set: (v) => { s.metresPerPx = source.paperMetresPerPx * v; } })
-        : number('Picture width', 'm', { get: () => round(s.metresPerPx * source.image.width), set: (v) => { s.metresPerPx = v / source.image.width; } }));
+        ? number('Drawing scale 1 :', '', { get: () => round(s.metresPerPx / source.paperMetresPerPx, 1), set: (v) => { s.metresPerPx = source.paperMetresPerPx * v; source.scale = { from: 'you' }; renderControls(); } })
+        : number('Picture width', 'm', { get: () => round(s.metresPerPx * source.image.width), set: (v) => { s.metresPerPx = v / source.image.width; source.scale = { from: 'you' }; renderControls(); } }));
       scale.push(el('p', { className: 'hint', textContent: 'Not sure? Use “Set scale” on the preview and click both ends of something you know the length of, such as a dimension line.' }));
     }
     if (!layout && s.mode !== 'faces') scale.push(number('Longest side', 'cm', { get: () => round((s.size ?? (out?.metres ? nativeSize(out) : 0.3)) * 100, 2), set: (v) => { s.size = v / 100; } }));
+    if (layout) { const [text, sure] = scaleNote(); scale.unshift(el('p', { className: `cr-note ${sure ? 'good' : 'warn'}`, textContent: text })); }
     if (scale.length) list.push(section('Size', ...scale));
 
     if (layout) {
       list.push(section('Walls',
+        source.vector && check('Use the exact lines in the PDF', () => s.exact, (v) => { s.exact = v; }),
         choice('Drawn as', [['Detect for me', 'auto'], ['Filled in', 'solid'], ['Two lines', 'double'], ['One line', 'single']], () => s.wallStyle, (v) => { s.wallStyle = v; }),
         slider('Height', { min: 0.2, max: 6, step: 0.05, get: () => s.wallHeight, set: (v) => { s.wallHeight = v; }, show: (v) => `${v.toFixed(2)} m` }),
         slider('Thickest wall', { min: 0.1, max: 0.8, step: 0.05, get: () => s.maxWall, set: (v) => { s.maxWall = v; }, show: (v) => `${Math.round(v * 100)} cm` }),
         slider('One-line wall thickness', { min: 0.05, max: 0.5, step: 0.01, get: () => s.thickness, set: (v) => { s.thickness = v; }, show: (v) => `${Math.round(v * 100)} cm` }),
         raster && slider('Line darkness', { min: 0.05, max: 0.95, step: 0.01, get: () => s.threshold ?? out?.autoThreshold ?? 0.5, set: (v) => { s.threshold = v; }, show: (v) => `${Math.round(v * 100)}%` }),
         choice('Floor', [...(raster ? [['Show the drawing', 'drawing'], ['Wood', 'wood']] : [['Wood', 'drawing']]), ['No floor', 'none']], () => s.floor, (v) => { s.floor = v; })));
+      const metres = (label, key, min, max) => slider(label, { min, max, step: 0.05, get: () => s[key], set: (v) => { s[key] = v; }, show: (v) => `${v.toFixed(2)} m` });
+      list.push(section('Doors and windows',
+        check('Find doors and windows', () => s.openings, (v) => { s.openings = v; }),
+        metres('Door height', 'doorHeight', 1.8, 3),
+        metres('Window bottom', 'sill', 0, 1.8),
+        metres('Window top', 'windowTop', 1, 3.5),
+        check('Add door panels', () => s.doorPanels, (v) => { s.doorPanels = v; }),
+        el('p', { className: 'hint', textContent: 'Green is a door, blue is a window, dashed is an open gap. If one is wrong, pick “Doors & windows” above the drawing and click it to change it. Heights are not on a plan, so set them here.' })));
     } else if (raster && s.mode !== 'relief') {
       list.push(section('Outline',
         slider('Background removal', { min: 2, max: 80, step: 1, get: () => Math.round(s.tolerance ?? out?.autoTolerance ?? 20), set: (v) => { s.tolerance = v; }, show: (v) => `${v}` }),
@@ -253,9 +283,9 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
         layout && slider('Furniture height', { min: 0.1, max: 3, step: 0.05, get: () => s.objectHeight, set: (v) => { s.objectHeight = v; }, show: (v) => `${v.toFixed(2)} m` }),
         ...source.drawing.layers.toSorted((a, b) => a.name.localeCompare(b.name)).map((l) => choice(l.name, roles, () => (!layout && s.roles[l.name] === 'object' ? 'wall' : s.roles[l.name]), (v) => { s.roles[l.name] = v; }))));
     }
-    if (s.crop || s.erased.length) {
-      const b = el('button', { type: 'button', textContent: 'Undo crop and removals' });
-      b.addEventListener('click', () => { s.crop = null; s.erased = []; update(true); });
+    if (s.crop || s.erased.length || s.openingEdits.length) {
+      const b = el('button', { type: 'button', textContent: 'Undo my edits' });
+      b.addEventListener('click', () => { s.crop = null; s.erased = []; s.openingEdits = []; update(true); });
       list.push(section('Edits', b));
     }
     const top = box.scrollTop;
@@ -321,6 +351,12 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
       fill(out.hidden ?? [], 'rgba(120,125,135,0.35)', '#7b808c');
       fill(out.objects ?? [], 'rgba(122,91,58,0.45)', '#7a5b3a');
       fill(out.main, 'rgba(255,130,20,0.5)', '#d95f00');
+      const of = (t) => (out.openings ?? []).filter((o) => o.type === t);
+      fill(of('wall'), 'rgba(255,130,20,0.5)', '#d95f00');
+      fill(of('door'), 'rgba(30,160,90,0.5)', '#0f7a43');
+      fill(of('window'), 'rgba(30,110,240,0.5)', '#1450b8');
+      ctx.setLineDash([4, 3]); fill(of('open'), 'rgba(0,0,0,0)', '#6b7080'); ctx.setLineDash([]);
+      if (s.mode === 'layout') drawSizes();
     }
     const crop = drag?.crop ?? s.crop;
     if (crop) {
@@ -336,11 +372,33 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
     }
   }
 
+  // Widths of openings and the overall size, so they can be checked against the drawing
+  function drawSizes() {
+    const label = (x, y, text, angle = 0) => {
+      ctx.save(); ctx.translate(x, y); ctx.rotate(angle);
+      const w = ctx.measureText(text).width + 8;
+      ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.fillRect(-w / 2, -8, w, 16);
+      ctx.fillStyle = '#23262e'; ctx.fillText(text, 0, 0.5); ctx.restore();
+    };
+    ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const at = (x, y) => toScreen(...out.toView(x, y));
+    for (const o of out.openings ?? []) {
+      const a = at(o.x - (o.ux * o.width) / 2, o.y - (o.uy * o.width) / 2), b = at(o.x + (o.ux * o.width) / 2, o.y + (o.uy * o.width) / 2);
+      if (o.type === 'wall' || Math.hypot(b[0] - a[0], b[1] - a[1]) < 34) continue; // zoom in to see it
+      label((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, o.width.toFixed(2));
+    }
+    if (out.main.length) {
+      const b = bounds(out.main.map((q) => q.outer)), [x0, y0] = at(b.x0, b.y1), [x1, y1] = at(b.x1, b.y0);
+      label((x0 + x1) / 2, y0 - 14, `${(b.x1 - b.x0).toFixed(2)} m`);
+      label(x0 - 14, (y0 + y1) / 2, `${(b.y1 - b.y0).toFixed(2)} m`, -Math.PI / 2);
+    }
+  }
+
   function setTool(t) {
     tool = t; measure = [];
     $('cr-measure').classList.add('hidden');
     dialog.querySelectorAll('#cr-tools button').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
-    canvas.style.cursor = { pan: 'grab', crop: 'crosshair', measure: 'crosshair', erase: 'pointer' }[t];
+    canvas.style.cursor = { pan: 'grab', crop: 'crosshair', measure: 'crosshair', erase: 'pointer', opening: 'pointer' }[t];
     draw();
   }
 
@@ -370,6 +428,13 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
       $('cr-measure').classList.toggle('hidden', measure.length < 2);
       if (measure.length > 1) $('cr-distance').focus();
       draw();
+    } else if (tool === 'opening' && out) {
+      const w = out.toWorld(...p), o = out.openings?.find((q) => inShape(w, q));
+      if (!o) return;
+      const order = ['door', 'window', 'open', 'wall'];
+      s.openingEdits = s.openingEdits.filter((k) => !inShape(out.toWorld(...k.at), o));
+      s.openingEdits.push({ at: p, type: order[(order.indexOf(o.type) + 1) % order.length] });
+      update(true);
     } else if (tool === 'erase' && out) {
       const w = out.toWorld(...p);
       const hiddenHere = out.hidden.find((q) => inShape(w, q));
@@ -395,6 +460,7 @@ export function setupCreateDialog({ dialog, onModel, onSolids, onError }) {
     const length = Math.hypot(measure[1][0] - measure[0][0], measure[1][1] - measure[0][1]);
     if (!(real > 0) || !(length > 0)) return;
     const perView = real / length;
+    source.scale = { from: 'you' };
     if (source.type === 'drawing') { s.unit = perView; s.size = null; }
     else if (s.mode === 'layout') s.metresPerPx = perView;
     else if (out) s.size = nativeSize(out) * perView;

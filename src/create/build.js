@@ -18,6 +18,29 @@ export function extrudeUp(shapes, height, base = 0) {
   return g;
 }
 
+// Wall above doors, wall below and above windows, plus glass and door panels.
+export function openingParts(openings, { wallHeight: H, doorHeight, sill, windowTop, doorPanels }) {
+  const walls = [], glass = [], doors = [];
+  const slab = (o, thick) => { // same opening, thinner
+    const h = thick / 2, d = o.width / 2, p = (l, c) => [o.x + o.ux * l - o.uy * c, o.y + o.uy * l + o.ux * c];
+    return { outer: [p(-d, -h), p(d, -h), p(d, h), p(-d, h)], holes: [] };
+  };
+  const put = (list, shape, from, to) => { if (to - from > 0.005) list.push(extrudeUp([shape], to - from, from)); };
+  for (const o of openings) {
+    if (o.type === 'wall') put(walls, o, 0, H);
+    if (o.type === 'door') {
+      put(walls, o, doorHeight, H);
+      if (doorPanels && o.swing) put(doors, slab(o, Math.min(0.04, o.thickness * 0.6)), 0, Math.min(doorHeight, H));
+    }
+    if (o.type === 'window') {
+      const top = Math.min(windowTop, H), low = Math.min(sill, top);
+      put(walls, o, 0, low); put(walls, o, top, H);
+      put(glass, slab(o, Math.min(0.02, o.thickness * 0.4)), low, top);
+    }
+  }
+  return { walls, glass, doors };
+}
+
 // uvAt(x, y) maps the drawing plane to the picture; used to keep the photo on the model.
 function planarUV(g, uvAt) {
   const p = g.attributes.position, uv = new Float32Array(p.count * 2);

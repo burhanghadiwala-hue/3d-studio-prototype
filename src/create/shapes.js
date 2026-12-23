@@ -20,6 +20,23 @@ export class Region {
 
   fromRings(rings) { return this.union(rings.map((r) => this.toInt(r)), true); }
 
+  clip(type, a, b) {
+    const c = new Clipper(), out = [];
+    c.AddPaths(a, PolyType.ptSubject, true);
+    c.AddPaths(b, PolyType.ptClip, true);
+    c.Execute(type, out, PolyFillType.pftNonZero, PolyFillType.pftNonZero);
+    return out;
+  }
+  intersect(a, b) { return this.clip(ClipType.ctIntersection, a, b); }
+  difference(a, b) { return this.clip(ClipType.ctDifference, a, b); }
+
+  // Average width of thin drawn lines
+  lineWidth(paths) {
+    let len = 0;
+    for (const p of paths) p.forEach((a, i) => { const b = p[(i + 1) % p.length]; len += Math.hypot(b.X - a.X, b.Y - a.Y); });
+    return len ? (2 * Math.abs(this.area(paths))) / (len / this.S) : 0;
+  }
+
   offset(paths, d) {
     if (!paths.length) return [];
     const co = new ClipperOffset(2, 0.25), out = [];
@@ -72,14 +89,16 @@ export class Region {
 }
 
 // --- floor plans ---------------------------------------------------------------
-// `ink` = the drawn lines as filled areas; `lines` = the same as centre lines (CAD only).
+// `ink` = the drawn lines as filled areas; `lines` = the same as centre lines (CAD and vector PDF);
+// `filled` = the ink also contains solid areas.
 // All lengths in metres.
 //  solid : walls drawn filled in       -> keep what is thicker than minWall
 //  double: walls drawn as two lines    -> fill gaps up to maxWall, then as above
 //  single: walls drawn as one line     -> thicken every line to `thickness`
-export function findWalls(R, { ink, lines, inkWidth = 0 }, { style = 'auto', minWall = 0.06, maxWall = 0.35, thickness = 0.12, minLength = 0.4 }) {
+export function findWalls(R, { ink, lines, inkWidth = 0, filled = !lines }, { style = 'auto', minWall = 0.06, maxWall = 0.35, thickness = 0.12, minLength = 0.4 }) {
   const open = (p) => R.offset(R.offset(p, -minWall / 2), minWall / 2);
-  const solid = () => R.dropSmall(open(ink), Math.min(minLength, maxWall * 0.6));
+  // exact lines were given a small width for the maths; take it off again
+  const solid = () => R.offset(R.dropSmall(open(ink), Math.min(minLength, maxWall * 0.6)), lines ? -inkWidth / 2 : 0);
   const double = () => {
     const big = R.dropSmall(ink, minLength); // removes text before its letters can be bridged into bars
     const filled = R.offset(R.offset(big, maxWall / 2), -(maxWall / 2 + inkWidth / 2));
@@ -88,7 +107,7 @@ export function findWalls(R, { ink, lines, inkWidth = 0 }, { style = 'auto', min
   const single = () => (lines ? R.dropSmall(R.strokes(lines, thickness / 2), minLength) : R.offset(R.dropSmall(ink, minLength), Math.max(0, thickness / 2 - inkWidth / 2)));
   if (style !== 'auto') return { style, walls: { solid, double, single }[style]() };
 
-  const s = lines ? [] : solid(), d = double();
+  const s = filled ? solid() : [], d = double();
   const aS = R.area(s), aD = R.area(d);
   if (aS > 0 && aS > aD * 0.35) return { style: 'solid', walls: s };
   const one = single();
@@ -99,11 +118,11 @@ export function findWalls(R, { ink, lines, inkWidth = 0 }, { style = 'auto', min
 export function findFloor(R, walls) {
   const wallArea = R.area(walls);
   if (!(wallArea > 0)) return [];
-  let result = [];
+  let result = [], area = 0;
   for (const seal of [0.6, 1.1, 2]) {
     const outers = R.offset(walls, seal).filter((p) => Clipper.Area(p) > 0);
-    result = R.dropSmall(R.offset(R.union(outers), -seal), 1, 1);
-    if (R.area(result) > wallArea * 3) break;
+    const next = R.dropSmall(R.offset(R.union(outers), -seal), 1, 1), a = R.area(next);
+    if (a > area * 1.25) { result = next; area = a; } // a wider gap had to be closed to enclose a room
   }
   return result;
 }

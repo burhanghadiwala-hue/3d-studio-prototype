@@ -57,14 +57,24 @@ Press **Create 3D…** or drop a file on the window. Files are read in the brows
 
 The preview shows what was detected before anything is built. Use **Set scale** (click both ends of a known length), **Crop**, and **Remove** (click a shape to leave it out). Walls can be drawn filled in, as two lines or as one line. Exported GLBs are in real metres.
 
+**How sizes are worked out**, most reliable first. The dialog always says which one was used, and shows the overall size and the width of each opening so they can be checked.
+
+1. **Dimensions on a PDF.** Lines and text are read from the PDF itself, not from its picture. Each dimension gives a scale, and the one most of them agree on is used.
+2. **Units in a DWG or DXF**, checked against door widths, because the saved unit is often wrong.
+3. **A scale note** such as 1:50, which only holds if the PDF was not resized.
+4. **Door widths.** An estimate, typically a few percent off. Pictures always need **Set scale** for exact sizes.
+
+Use **Doors & windows** above the preview to change an opening between door, window, open gap and solid wall.
+
 Limits to know about:
 
 - One photo does not show the back or sides of an object, so **Rounded** is an approximation, not a scan. **Use AI depth** estimates the front from the photo with Depth Anything V2; it downloads a model from huggingface.co the first time.
-- Doors and windows become gaps in the walls. Windows drawn across a wall may be read as wall.
+- Heights are not on a plan. Doors, window bottoms and tops, and walls use the heights set in the dialog.
+- Doors and windows are found from gaps in walls, door swings and glass lines. Small or blurred pictures can miss some, and openings that were missed can't be added by hand yet.
 - AutoCAD 3D solids inside a DWG use a closed format and are skipped. Export those as STEP.
 - **Licence:** DWG reading uses LibreDWG (GPL-3.0), which is why the app is GPL-3.0 as a whole. A closed-source version would have to leave it out (it is isolated in `src/create/cad.worker.js`) or use a paid DWG library such as ODA. STEP/IGES reading uses Open CASCADE (LGPL-2.1).
 
-Code: `src/create/`. `sources.js` opens files, `cad.worker.js` and `drawing.js` read CAD, `trace.js` finds outlines in pictures, `shapes.js` finds walls and floors, `build.js` makes the geometry, `model.js` ties them together and `dialog.js` is the interface. Run the geometry checks with `npm test`.
+Code: `src/create/`. `sources.js` opens files, `cad.worker.js` and `drawing.js` read CAD, `trace.js` finds outlines in pictures, `pdfvector.js` reads exact lines from PDFs, `scale.js` works out the real size, `shapes.js` finds walls and floors, `openings.js` finds doors and windows, `build.js` makes the geometry, `model.js` ties them together and `dialog.js` is the interface. Run the geometry checks with `npm test`.
 
 ## Findings
 

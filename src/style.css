@@ -138,3 +138,7 @@ dialog.create::backdrop { background: rgba(8, 9, 12, 0.7); }
 }
 
 .notices { color: var(--muted); font-size: 12px; }
+
+.cr-note { margin: 0 0 8px; padding: 7px 9px; border-radius: 6px; font-size: 12px; border: 1px solid; }
+.cr-note.good { background: #16281e; border-color: #2c6a47; color: #a9e2c0; }
+.cr-note.warn { background: #2d2413; border-color: #7a5a1e; color: #f2cf8b; }
