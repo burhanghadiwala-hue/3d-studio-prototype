@@ -6,11 +6,12 @@ import { runAtlas } from './xatlas-core.js';
 
 let modulePromise = null;
 let wasmModule = null;
+let appBase = '';
 let currentId = 0;
 
 function loadModule() {
   if (!modulePromise) {
-    const base = new URL('/xatlas32/', self.location.origin).href;
+    const base = appBase + 'xatlas32/';
     modulePromise = import(/* @vite-ignore */ base + 'xatlas.mjs').then((m) => m.default({
       locateFile: (path) => base + path,
       onAtlasProgress: (mode, progress) => self.postMessage({ type: 'progress', id: currentId, mode, progress }),
@@ -28,6 +29,7 @@ function loadModule() {
 self.onmessage = async (e) => {
   if (e.data.type === 'init') {
     wasmModule = e.data.wasmModule;
+    appBase = e.data.base;
     return;
   }
   const { id, meshes, chartOptions, packOptions } = e.data;

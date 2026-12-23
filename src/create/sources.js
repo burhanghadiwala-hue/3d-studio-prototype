@@ -2,6 +2,8 @@
 //   raster:  { type: 'raster', canvas, image, px metadata }   pictures and PDF pages
 //   drawing: { type: 'drawing', drawing }                     DWG / DXF line work
 //   solids:  { type: 'solids', meshes }                       STEP / IGES / BREP, already 3D
+import { BASE } from '../base.js';
+
 const KINDS = {
   dwg: 'dwg', dxf: 'dxf', step: 'step', stp: 'step', iges: 'iges', igs: 'iges', brep: 'brep', brp: 'brep',
   pdf: 'pdf', png: 'image', jpg: 'image', jpeg: 'image', webp: 'image', gif: 'image', bmp: 'image', avif: 'image', svg: 'image',
@@ -50,7 +52,7 @@ async function openPdf(file) {
   pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
   let doc;
   try {
-    doc = await pdfjs.getDocument({ data: await file.arrayBuffer(), wasmUrl: '/pdfjs/', isEvalSupported: false }).promise;
+    doc = await pdfjs.getDocument({ data: await file.arrayBuffer(), wasmUrl: BASE + 'pdfjs/', isEvalSupported: false }).promise;
   } catch (err) {
     throw new Error(err?.name === 'PasswordException' ? 'This PDF is password protected. Remove the password and try again.' : 'This PDF could not be opened. It may be damaged.');
   }

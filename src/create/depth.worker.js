@@ -4,12 +4,14 @@ import { pipeline, env, RawImage } from '@huggingface/transformers';
 import ortMjs from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
 import ortWasm from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
 
-env.allowLocalModels = false;
 env.backends.onnx.wasm.wasmPaths = { mjs: new URL(ortMjs, self.location.origin).href, wasm: new URL(ortWasm, self.location.origin).href };
 
 let estimator;
-self.onmessage = async ({ data: { data, width, height } }) => {
+self.onmessage = async ({ data: { data, width, height, base } }) => {
   try {
+    // `npm run build:hosted` ships the model with the app; otherwise it comes from huggingface.co
+    env.allowLocalModels = false;
+    if (import.meta.env.VITE_BUNDLED_MODEL) { env.remoteHost = base + 'models/'; env.remotePathTemplate = '{model}/'; }
     estimator ??= pipeline('depth-estimation', 'onnx-community/depth-anything-v2-small', {
       device: 'wasm', dtype: 'q8',
       progress_callback: (p) => { if (p.status === 'progress' && p.total > 1e6) self.postMessage({ progress: p.loaded / p.total }); },

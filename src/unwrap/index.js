@@ -3,6 +3,7 @@
 //
 // Big models are split into spatial parts that are unwrapped in parallel on a pool of
 // Web Workers, then all islands are packed into one atlas in a final, fast pass.
+import { BASE } from '../base.js';
 import * as THREE from 'three';
 import { splitParts, joinParts, chartAreaCap } from './parallel.js';
 
@@ -22,7 +23,7 @@ export class Unwrapper {
     this.jobs = new Map();
     this.running = false;
     // Compile the WebAssembly once; every worker instantiates this same module.
-    this.wasmModule = WebAssembly.compileStreaming(fetch('/xatlas32/xatlas.wasm')).catch(() => null);
+    this.wasmModule = WebAssembly.compileStreaming(fetch(BASE + 'xatlas32/xatlas.wasm')).catch(() => null);
     this._startPool();
   }
 
@@ -37,7 +38,7 @@ export class Unwrapper {
       return w;
     });
     this.ready = this.wasmModule.then((mod) => {
-      if (mod) for (const w of this.workers) w.postMessage({ type: 'init', wasmModule: mod });
+      for (const w of this.workers) w.postMessage({ type: 'init', wasmModule: mod, base: BASE });
     });
   }
 
