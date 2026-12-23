@@ -23,6 +23,8 @@ Then open http://localhost:5173. A demo chair loads automatically.
 
 **GitHub Pages (alternative):** turn it on under Settings > Pages > Source: **GitHub Actions**, then run the "Publish to GitHub Pages" workflow by hand from the Actions tab.
 
+**Install it:** on the public site, press **Install app** in Chrome or Edge. In Safari on a Mac use File > Add to Dock, and on iPhone or iPad use Share > Add to Home Screen. The installed app opens without a connection; features that load extra files (DWG, STEP, PDF, AI depth) work offline once they have been used online.
+
 ## What you can do
 
 | Area | Features |

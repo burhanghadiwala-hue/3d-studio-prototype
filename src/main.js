@@ -1,3 +1,4 @@
+import { setupInstall } from './install.js';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -863,6 +864,7 @@ renderer.setAnimationLoop(() => {
   }
 });
 
+setupInstall($('btn-install'), toast);
 bindMatProps();
 renderLibrary();
 loadDemo('chair1');
