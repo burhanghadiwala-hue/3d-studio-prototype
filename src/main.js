@@ -10,6 +10,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { Unwrapper, CHART_PRESETS } from './unwrap/index.js';
 
+import { BASE } from './base.js';
 import { MaterialLibrary, makeCheckerTexture } from './materials.js';
 import { mergeParts, normalizeGeometry, makeChair, makeStressModel, Connectivity } from './geometry.js';
 import { UVView, findTriAtUV } from './uvview.js';
@@ -200,7 +201,7 @@ async function loadDemo(kind) {
 }
 
 const gltfLoader = new GLTFLoader();
-gltfLoader.setDRACOLoader(new DRACOLoader().setDecoderPath('/draco/'));
+gltfLoader.setDRACOLoader(new DRACOLoader().setDecoderPath(BASE + 'draco/'));
 gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 
 async function loadFile(file) {
@@ -569,6 +570,16 @@ async function exportGLB() {
     mesh.userData = { materialIds: state.slots.map((s, i) => ({ index: i, name: s.name, material: s.materialId })) };
     const glb = await new GLTFExporter().parseAsync(mesh, { binary: true, maxTextureSize: 2048 });
     const blob = new Blob([glb], { type: 'model/gltf-binary' });
+    // hosted on claude.ai the page has to ask the viewer before saving, and .glb must go inside a .zip
+    const downloads = await window.claude?.use?.('downloads');
+    if (downloads) {
+      const { zipSync } = await import('three/addons/libs/fflate.module.js');
+      const zip = zipSync({ 'model.glb': new Uint8Array(glb) }, { level: 6 });
+      try { await downloads.save({ filename: 'model.zip', data: zip }); } catch (err) { console.warn(err); toast(err?.code === 'declined' ? 'The file was not saved.' : `The file could not be saved (${err?.code ?? 'unknown reason'}).`); return; }
+      toast('Exported model.zip. Unzip it to get model.glb.');
+      return;
+    }
+    if (window.claude?.use) { toast('Saving files is not available in this view. Open the page on claude.ai while signed in.'); return; }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'model.glb';

@@ -15,6 +15,10 @@ npm run dev
 
 Then open http://localhost:5173. A demo chair loads automatically.
 
+## Put it online
+
+`npm run build` makes `dist/`, which works on any static web host and in any sub-folder. `npm run build:hosted` makes `dist-hosted/`, which also includes the AI depth model (73 MB in total), so the app loads nothing from other sites.
+
 ## What you can do
 
 | Area | Features |

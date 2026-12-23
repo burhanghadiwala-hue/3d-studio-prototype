@@ -1,3 +1,5 @@
+import { BASE } from '../base.js';
+
 let worker = null;
 const cache = new WeakMap(); // image -> depth map
 
@@ -12,7 +14,7 @@ export async function estimateDepth(image, onProgress) {
     };
     worker.onmessage = ({ data }) => (data.progress !== undefined ? onProgress(data.progress) : data.error ? fail(data.error) : resolve(data.result));
     worker.onerror = (e) => fail(e.message);
-    worker.postMessage({ data: image.data, width: image.width, height: image.height });
+    worker.postMessage({ data: image.data, width: image.width, height: image.height, base: BASE });
   });
   cache.set(image, result);
   return result;

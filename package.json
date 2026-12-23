@@ -8,6 +8,7 @@
     "dev": "vite --host",
     "build": "vite build",
     "preview": "vite preview --host",
+    "build:hosted": "node scripts/build-hosted.mjs",
     "build:wasm": "bash native/build.sh",
     "bench": "node test/unwrap-bench.mjs"
   },
