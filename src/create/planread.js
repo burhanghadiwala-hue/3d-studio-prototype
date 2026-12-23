@@ -353,13 +353,23 @@ const DOOR_PX = 36; // the network reads best when a door is about this wide
 
 // image: { width, height, data }. infer(input) -> scores; ocr(picture { w, h, data: grey bytes }) -> [{ str, x, y, w, h }]
 export async function analysePlan(image, infer, ocr, say = () => {}, onlyCheck = false) {
-  const long = Math.max(image.width, image.height), look = async (k) => { const input = planInput(image, k), plan = readPlan(planScores(await infer(input), input)); return { k, plan, door: doorWidth(plan) }; };
+  const long = Math.max(image.width, image.height);
+  const look = async (k, twice) => {
+    const input = planInput(image, k), scores = Float32Array.from(await infer(input));
+    if (twice) { // a second look at the picture upside down evens out mistakes
+      const turned = await infer({ ...input, data: input.data.toReversed() }), n = input.nw * input.nh;
+      for (let c = 0; c < 4; c++) for (let i = 0; i < n; i++) scores[c * n + i] = (scores[c * n + i] + turned[c * n + n - 1 - i]) / 2;
+    }
+    const plan = readPlan(planScores(scores, input));
+    return { k, plan, door: doorWidth(plan) };
+  };
   say('walls');
   let r = await look(Math.min(900 / long, 2.5));
   if (onlyCheck) return isPlan(r.plan);
   if (r.door) {
     const k = Math.min(1900, Math.max(600, (r.k * DOOR_PX / r.door) * long)) / long;
-    if (Math.abs(Math.log(k / r.k)) > 0.22) { const q = await look(k); if (q.door) r = q; }
+    const q = await look(Math.abs(Math.log(k / r.k)) > 0.22 ? k : r.k, true);
+    if (q.door) r = q;
   }
   const { plan } = r, ink = inkOf(image);
   let scale = null, texts = [];

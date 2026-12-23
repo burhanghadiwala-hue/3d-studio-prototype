@@ -11,4 +11,4 @@ No outside drawings were used for training.
 
 Needs Python with PyTorch, OpenCV, Pillow, NumPy and onnx, and some TrueType fonts in /usr/share/fonts.
 
-The shipped weights are the average of several checkpoints: averaging did better on real plans than the last checkpoint alone.
+The shipped weights: 1700 + 4000 + 7000 steps, averaged, then 4000 more steps, averaged over the checkpoints at 1000, 2000, 3000 and 4000.
