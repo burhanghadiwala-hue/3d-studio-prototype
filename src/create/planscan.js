@@ -2,7 +2,8 @@
 let stop = null;
 export const cancelPlanScan = () => stop?.();
 
-export function scanPlan(image, onStage) {
+// onlyCheck: just answers whether this is a plan at all
+export function scanPlan(image, onStage, onlyCheck = false) {
   cancelPlanScan();
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./plan.worker.js', import.meta.url), { type: 'module' });
@@ -11,6 +12,6 @@ export function scanPlan(image, onStage) {
     stop = cancel;
     worker.onmessage = ({ data }) => (data.stage ? onStage(data.stage) : data.error ? end(reject, new Error(data.error)) : end(resolve, data.result));
     worker.onerror = (e) => end(reject, new Error(e.message || 'the worker stopped'));
-    worker.postMessage({ image });
+    worker.postMessage({ image, onlyCheck });
   });
 }

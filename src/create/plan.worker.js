@@ -21,12 +21,12 @@ async function unzipped(b) {
   return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
 }
 
-self.onmessage = async ({ data: { image } }) => {
+self.onmessage = async ({ data: { image, onlyCheck } }) => {
   try {
     const session = await ort.InferenceSession.create(await bytes(network), { executionProviders: ['wasm'], logSeverityLevel: 3 });
     const infer = async (i) => (await session.run({ ink: new ort.Tensor('float32', i.data, [1, 1, i.nh, i.nw]) })).scores.data;
     let reader = null;
     const ocr = async (p) => { reader ??= textReader(core, await bytes(coreWasm), await unzipped(await bytes(english))); return (await reader)(p); };
-    self.postMessage({ result: await analysePlan(image, infer, ocr, (stage) => self.postMessage({ stage })) });
+    self.postMessage({ result: await analysePlan(image, infer, ocr, (stage) => self.postMessage({ stage }), onlyCheck) });
   } catch (err) { self.postMessage({ error: err.message || String(err) }); }
 };

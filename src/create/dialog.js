@@ -12,7 +12,7 @@ const UNITS = [['Millimetres', 0.001], ['Centimetres', 0.01], ['Metres', 1], ['I
 const PHOTO_AI = !import.meta.env.VITE_BUNDLED_MODEL;
 // phones and small computers rarely have the memory for the large model, so do not suggest it there
 const smallDevice = () => navigator.deviceMemory < 4 || /Android|iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-const READ = new Set(['read', 'rooms', 'areas', 'dimensions', 'note']);
+const READ = new Set(['read', 'whole', 'rooms', 'areas', 'dimensions', 'note']);
 const round = (v, d = 2) => +v.toFixed(d);
 
 const HTML = `
@@ -93,6 +93,7 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
     s = { ...DEFAULTS, erased: [], openingEdits: [], mode: src.mode ?? guessMode(src) };
     if (s.mode === 'full' && (!PHOTO_AI || smallDevice())) s.mode = 'solid';
     checkSaved();
+    src.unsure = src.kind === 'image' && s.mode !== 'layout'; src.mode = s.mode;
     if (src.type === 'drawing') {
       src.frame = drawingFrame(src.drawing);
       src.visible = new Set(src.drawing.layers.filter((l) => l.visible).map((l) => l.name));
@@ -141,6 +142,7 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
     clearTimeout(timer);
     timer = setTimeout(async () => {
       try {
+        if (source.unsure && !await planOrPhoto()) return;
         if (needsScan() && !await readPlanPicture()) return;
         out = computeOutlines(source, s);
         describe();
@@ -152,6 +154,17 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
 
   // Pictures of plans are read by the plan network; PDFs with real lines do not need it
   const needsScan = () => source.type === 'raster' && s.mode === 'layout' && s.smart && s.wallStyle === 'auto' && !(s.exact && source.vector) && !savedScan(source, s);
+  // Coloured, shaded or greyish scans can pass for a photo by their colours
+  async function planOrPhoto() {
+    const src = source, settings = s;
+    status('Checking what the picture shows…'); out = null;
+    let plan = false;
+    try { plan = await scanPlan(src.image, () => {}, true); } catch (err) { if (err.cancelled) return false; console.error('Plan reader:', err); }
+    if (src !== source || settings !== s) return false;
+    src.unsure = false;
+    if (plan && settings.mode === src.mode) { s.mode = 'layout'; renderControls(); nameButton(); }
+    return true;
+  }
   async function readPlanPicture() {
     const src = source, settings = s, key = JSON.stringify(s.crop), started = performance.now();
     let text = 'Reading the plan…';
@@ -181,7 +194,8 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
       case 'you': return ['Scale set by you.', true];
       case 'dimensions': return [`Scale read from ${c.count} dimension${c.count > 1 ? 's' : ''} on the drawing${c.count > 1 ? `, which agree within ${pct(c.spread)}` : '. Check it against one more'}.`, c.count > 1];
       case 'written': return [`Drawing units are ${unit(c.unit)}, confirmed by ${c.count} dimension${c.count > 1 ? 's' : ''} in the file.${c.saved && c.saved !== c.unit ? ` The file itself says ${unit(c.saved)}, which does not fit.` : ''}${c.wrong?.length ? ` ${c.wrong.length} dimension${c.wrong.length > 1 ? 's do' : ' does'} not match what is drawn (for example “${c.wrong[0].text}” is drawn as ${round(c.wrong[0].length * c.unit, 3)} m), so check there.` : ''}`, !c.wrong?.length];
-      case 'read': return [`Scale read from ${c.count} dimensions written on the picture, which agree with each other. Check one length to be sure.`, true];
+      case 'read': return [`Scale read from ${c.count} dimensions written on the picture, which agree with each other. ${c.count > 2 ? 'Check one length to be sure.' : 'Two can agree by chance, so check one length.'}`, c.count > 2];
+      case 'whole': return ['Scale read from the dimension written along the whole building. Check one more length to be sure.', true];
       case 'rooms': return [`Scale worked out from ${c.count} room sizes written on the picture. Check one length to be sure.`, true];
       case 'areas': return [`Scale worked out from ${c.count} room areas (m²) written on the picture, so expect a few percent of error. Use “Set scale” for exact sizes.`, false];
       case 'note': return [`Scale 1:${round(c.note, 1)} read from the drawing. This is only right if the PDF was not resized.`, false];
@@ -253,7 +267,7 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
     const cards = el('div', { className: 'cr-modes' }, ...modes.map((m) => {
       const b = el('button', { type: 'button', textContent: MODES[m].label, className: m === s.mode ? 'on' : '' });
       b.setAttribute('aria-pressed', m === s.mode);
-      b.addEventListener('click', () => { s.mode = m; s.size = null; s.erased = []; s.openingEdits = []; update(true); });
+      b.addEventListener('click', () => { source.unsure = false; s.mode = m; s.size = null; s.erased = []; s.openingEdits = []; update(true); });
       return b;
     }));
     const list = [section('What is it?', cards, el('p', { className: 'hint', textContent: MODES[s.mode].hint }))];

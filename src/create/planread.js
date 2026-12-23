@@ -134,6 +134,16 @@ function straighten(rings, tol) {
   })).filter((r) => r.length > 2);
 }
 
+// Plans are mostly long straight walls at right angles; what the network sees in a photo is not.
+export function isPlan(plan) {
+  let all = 0, square = 0;
+  for (const r of plan.rings) r.forEach((a, i) => {
+    const b = r[(i + 1) % r.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]), e = Math.abs(Math.sin(2 * (Math.atan2(b[1] - a[1], b[0] - a[0]) - plan.angle)));
+    all += L; if (e < 0.04) square += L;
+  });
+  return plan.openings.length > 1 && all > 5 * Math.max(plan.w, plan.h) && square > all * 0.83;
+}
+
 // Doors and windows as rectangles that fill the thickness of their wall.
 // Everything in picture pixels of the scores; angle = direction of the walls.
 function readOpenings(p, band, angle) {
@@ -205,7 +215,10 @@ export function readPlan(p) {
   // specks that touch nothing are not walls, but free-standing columns are
   const { id, list } = blobs(w, h, (i) => band[i] > 0.5), big = Math.max(0, ...list.map((b) => b.n));
   const solid = (b) => Math.max(b.x1 - b.x0, b.y1 - b.y0) > 12 || b.n > 60;
-  for (let i = 0; i < n; i++) if (id[i] >= 0 && (!solid(list[id[i]]) || list[id[i]].n < big * 0.002)) band[i] = 0;
+  // small separate patches with an uneven outline are texture that was mistaken for wall
+  const patch = (b) => b.n < big * 0.03 && b.n < (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1) * 0.72 && Math.min(b.x1 - b.x0, b.y1 - b.y0) < 25;
+  const drop = list.map((b) => !solid(b) || b.n < big * 0.002 || patch(b));
+  for (let i = 0; i < n; i++) if (id[i] >= 0 && drop[id[i]]) band[i] = 0;
   const raw = traceField(band, w, h, 0.5).filter((r) => r.length > 2);
   const angle = mainAngle(raw.map((r) => thin(r, 1))), c = Math.cos(angle), s = Math.sin(angle);
   const rings = straighten(raw.map((r) => r.map(rot(c, s))), 1.3).map((r) => r.map(rot(c, -s)));
@@ -217,7 +230,7 @@ const doorWidth = (plan) => typical(plan.openings);
 
 // "12'-6" x 11'-9"", "3.20 x 4.10 m", "3200 × 4100"
 export function readRoomSize(text) {
-  const p = text.replace(/[×X*]/g, 'x').split('x');
+  const p = text.replace(/[×X*]/g, 'x').split('x').map((t) => t.trim().replace(/^(\d+\s*['’]\s*[-—]\s*\d+)\s*['’"”]*$/, '$1"').replace(/—/g, '-'));
   if (p.length !== 2) return null;
   const unit = p[1].match(/(mm|cm|m)\s*$/i)?.[1], a = readLength(/\d\s*$/.test(p[0]) && unit ? p[0].trim() + unit : p[0]), b = readLength(p[1]);
   const pairs = a.flatMap((x) => b.filter((y) => x / y < 6 && y / x < 6 && x > 0.6 && y > 0.6 && x < 40 && y < 40).map((y) => [x, y]));
@@ -248,6 +261,13 @@ function blobs4(w, h, band) {
     }
   }
   return { id, list };
+}
+
+// Free distance between the walls on both sides of a point, or 0
+function betweenWalls({ w, h, band }, x, y, vertical) {
+  const go = (d) => { for (let i = 0; ; i++) { const a = Math.round(x) + (vertical ? 0 : d * i), b = Math.round(y) + (vertical ? d * i : 0); if (a < 0 || b < 0 || a >= w || b >= h) return NaN; if (band[b * w + a] > 0.5) return i; } };
+  const L = go(1) + go(-1);
+  return L > 12 ? L - 1 : 0;
 }
 
 // Places along the dimension line beside a text where something crosses it
@@ -294,21 +314,30 @@ export function scaleFromWriting(plan, texts, ink, ratio) {
       if (area > 1.5 && full > 0.3) vote(id, Math.sqrt(area / (room.n / ratio / ratio)), 'areas', W + H);
     }
     if (size || area) return;
-    for (const m of readLength(t.str)) if (m >= 0.3 && m < 120) for (const L of new Set(crossings(ink, t))) vote(id, m / L, 'dimensions', L);
+    const lengths = readLength(t.str).filter((m) => m >= 0.3 && m < 120);
+    if (!lengths.length) return;
+    const lines = new Set(crossings(ink, t)), clear = betweenWalls(plan, t.x * ratio, t.y * ratio, t.vertical) / ratio;
+    for (const m of lengths) { for (const L of lines) vote(id, m / L, 'dimensions', L); if (clear) vote(id, m / clear, 'clear', clear); }
   });
+  // one dimension that runs exactly along the whole building is good evidence by itself
+  const xs = plan.rings.flat().map((p) => p[0] / ratio), ys = plan.rings.flat().map((p) => p[1] / ratio), whole = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+  const spans = votes.filter((v) => v.kind === 'dimensions' && prior && Math.abs(v.L / whole[texts[v.id].vertical ? 1 : 0] - 1) < 0.015 && texts[v.id].str.replace(/\D/g, '').length >= 3 && Math.abs(Math.log(v.k / prior)) < 0.35);
   let best = null;
-  const tolerance = { dimensions: 0.012, rooms: 0.03, areas: 0.05 }, worth = { dimensions: 1, rooms: 1, areas: 0.8 };
+  const tolerance = { dimensions: 0.012, clear: 0.025, rooms: 0.03, areas: 0.05 }, worth = { dimensions: 1, clear: 0.9, rooms: 1, areas: 0.8 }, voters = new Set(votes.map((v) => v.id)).size;
+  // a text beside many lines fits many scales by chance, so it proves less
+  const choices = new Map(); for (const v of votes) choices.set(v.id, (choices.get(v.id) ?? 0) + 1);
   for (const v of votes) {
-    const near = votes.filter((q) => Math.abs(q.k / v.k - 1) < Math.max(tolerance[v.kind], tolerance[q.kind]));
-    const ids = new Map(); for (const q of near) ids.set(q.id, Math.max(ids.get(q.id) ?? 0, worth[q.kind]));
-    const score = [...ids.values()].reduce((a, b) => a + b, 0) - (prior ? Math.abs(Math.log(v.k / prior)) : 0);
-    if (!best || score > best.score) best = { score, near, count: ids.size };
+    const near = new Map(), off = (q) => Math.abs(Math.log(q.k / v.k));
+    for (const q of votes) if (off(q) < Math.max(tolerance[v.kind], tolerance[q.kind]) && !(near.has(q.id) && off(near.get(q.id)) <= off(q))) near.set(q.id, q);
+    const list = [...near.values()], score = list.reduce((n, q) => n + worth[q.kind] * Math.min(1, 5 / choices.get(q.id)) - off(q) * 3, 0);
+    const rank = score - (prior ? Math.abs(Math.log(v.k / prior)) * 0.5 : 0);
+    if (!best || rank > best.rank) best = { score, rank, list };
   }
-  if (best && best.count >= 2) {
-    const exact = best.near.filter((q) => q.kind !== 'areas'), use = exact.length ? exact : best.near, W = use.reduce((a, q) => a + q.L, 0);
-    const kinds = new Set(use.map((q) => q.kind));
-    return { metresPerPx: use.reduce((a, q) => a + q.k * q.L, 0) / W, from: kinds.has('dimensions') ? 'read' : kinds.has('rooms') ? 'rooms' : 'areas', count: best.count };
+  if (best && best.score >= 1.35 && best.list.length >= voters * 0.4) {
+    const exact = best.list.filter((q) => q.kind !== 'areas'), use = exact.length ? exact : best.list, W = use.reduce((n, q) => n + q.L, 0), kinds = new Set(use.map((q) => q.kind));
+    return { metresPerPx: use.reduce((n, q) => n + q.k * q.L, 0) / W, from: kinds.has('dimensions') || kinds.has('clear') ? 'read' : kinds.has('rooms') ? 'rooms' : 'areas', count: best.list.length };
   }
+  if (spans.length && spans.every((v) => Math.abs(v.k / spans[0].k - 1) < 0.02)) return { metresPerPx: spans[0].k, from: 'whole', count: 1 };
   const n = plan.openings.filter((o) => o.type === 'door').length;
   return prior ? { metresPerPx: prior, from: 'doors', count: n } : null;
 }
@@ -316,32 +345,91 @@ export function scaleFromWriting(plan, texts, ink, ratio) {
 // Letters only: long lines and large shapes are taken out so that the text reader is not confused.
 export function lettersOnly(ink, maxSize) {
   const { w, h, data } = ink, { id, list } = blobs(w, h, (i) => data[i]);
-  return (i) => id[i] >= 0 && Math.max(list[id[i]].x1 - list[id[i]].x0, list[id[i]].y1 - list[id[i]].y0) <= maxSize;
+  const size = list.map((b) => Math.max(b.x1 - b.x0, b.y1 - b.y0) + 1), typicalSize = middle(size.filter((v) => v >= 7 && v <= maxSize).map((v) => [v, 1])) || 12;
+  return Object.assign((i) => id[i] >= 0 && size[id[i]] <= maxSize, { height: typicalSize });
 }
 
 const DOOR_PX = 36; // the network reads best when a door is about this wide
 
 // image: { width, height, data }. infer(input) -> scores; ocr(picture { w, h, data: grey bytes }) -> [{ str, x, y, w, h }]
-export async function analysePlan(image, infer, ocr, say = () => {}) {
+export async function analysePlan(image, infer, ocr, say = () => {}, onlyCheck = false) {
   const long = Math.max(image.width, image.height), look = async (k) => { const input = planInput(image, k), plan = readPlan(planScores(await infer(input), input)); return { k, plan, door: doorWidth(plan) }; };
   say('walls');
   let r = await look(Math.min(900 / long, 2.5));
+  if (onlyCheck) return isPlan(r.plan);
   if (r.door) {
     const k = Math.min(1900, Math.max(600, (r.k * DOOR_PX / r.door) * long)) / long;
     if (Math.abs(Math.log(k / r.k)) > 0.22) { const q = await look(k); if (q.door) r = q; }
   }
-  const { plan } = r;
+  const { plan } = r, ink = inkOf(image);
   let scale = null, texts = [];
   if (ocr && plan.rings.length) {
     say('text');
-    const ink = inkOf(image);
     texts = await readTexts(image, ink, ocr).catch((err) => { console.warn('Text on the plan could not be read:', err); return []; });
     scale = scaleFromWriting(plan, texts, ink, r.k);
   } else scale = scaleFromWriting(plan, [], { w: 1, h: 1, data: [0] }, r.k);
   // everything back to pixels of the picture
   const f = 1 / r.k, walls = plan.rings.map((q) => q.map(([x, y]) => [x * f, y * f]));
   const openings = plan.openings.map((o) => ({ ...o, x: o.x * f, y: o.y * f, width: o.width * f, thickness: o.thickness * f }));
-  return { walls, openings, scale, texts, zoom: r.k, share: plan.band.reduce((a, v) => a + (v > 0.5), 0) / plan.band.length };
+  return { ...sharpen(walls, openings, ink, 1.8 * f), scale, texts, zoom: r.k, share: plan.band.reduce((a, v) => a + (v > 0.5), 0) / plan.band.length };
+}
+
+// --- exact position ----------------------------------------------------------------
+// The network works on a reduced picture. This finds where the drawn line really is near a side it found:
+// the middle of a thin outline, or the edge of a filled wall. (nx, ny) points away from the wall.
+function drawnAt({ w, h, grey }, a, b, nx, ny, reach) {
+  const L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.min(160, Math.max(6, Math.round(L / 2))), step = 0.25, m = Math.ceil(reach / step), dark = new Float32Array(2 * m + 1);
+  for (let k = -m; k <= m; k++) {
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      const t = (i + 0.5) / n, x = a[0] + (b[0] - a[0]) * t + nx * k * step - 0.5, y = a[1] + (b[1] - a[1]) * t + ny * k * step - 0.5;
+      const u = Math.min(w - 1.001, Math.max(0, x)), v = Math.min(h - 1.001, Math.max(0, y)), p = (v | 0) * w + (u | 0), fx = u % 1, fy = v % 1;
+      sum += 255 - ((grey[p] * (1 - fx) + grey[p + 1] * fx) * (1 - fy) + (grey[p + w] * (1 - fx) + grey[p + w + 1] * fx) * fy);
+    }
+    dark[k + m] = sum / n;
+  }
+  const hi = Math.max(...dark), lo = Math.min(...dark);
+  if (hi - lo < 45) return null;
+  const half = (hi + lo) / 2, cross = (k) => (k + (dark[k] - half) / (dark[k] - dark[k + 1]) - m) * step;
+  let best = null;
+  for (let k = 0; k < 2 * m; k++) {
+    if (!(dark[k] > half && dark[k + 1] <= half)) continue; // ink ends here
+    let j = k; while (j > 0 && dark[j - 1] > half) j--;
+    const out = cross(k), start = j > 0 ? (j - (dark[j] - half) / (dark[j] - dark[j - 1]) - m) * step : null;
+    const at = start !== null && out - start < Math.max(5, reach * 0.8) ? (start + out) / 2 : out;
+    if (best === null || Math.abs(at) < Math.abs(best)) best = at;
+  }
+  return best;
+}
+
+export function sharpen(walls, openings, picture, reach) {
+  const area = (r) => r.reduce((n, [x, y], i) => { const q = r[(i + 1) % r.length]; return n + x * q[1] - q[0] * y; }, 0);
+  const largest = walls.map(area).reduce((m, v) => (Math.abs(v) > Math.abs(m) ? v : m), 0), sign = largest > 0 ? 1 : -1;
+  const rings = walls.map((r) => {
+    const n = r.length, s = r.map((a, i) => {
+      const b = r[(i + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1e-9, ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L;
+      return { a, b, L, ux, uy, nx: uy, ny: -ux, d: 0 };
+    });
+    // outlines and holes run in opposite directions, so the wall is always on the same side
+    for (const e of s) if (e.L > reach * 2.5) {
+      const cut = Math.min(e.L * 0.15, reach * 1.5), at = drawnAt(picture, [e.a[0] + e.ux * cut, e.a[1] + e.uy * cut], [e.b[0] - e.ux * cut, e.b[1] - e.uy * cut], e.nx * sign, e.ny * sign, reach);
+      if (at !== null) e.d = at * sign;
+    }
+    return s.map((e, i) => {
+      const p = s[(i + n - 1) % n], cross = p.ux * e.uy - p.uy * e.ux;
+      if (Math.abs(cross) < 0.3) return [e.a[0] + (e.nx * e.d + p.nx * p.d) / 2, e.a[1] + (e.ny * e.d + p.ny * p.d) / 2];
+      const ax = p.a[0] + p.nx * p.d, ay = p.a[1] + p.ny * p.d, bx = e.a[0] + e.nx * e.d, by = e.a[1] + e.ny * e.d, t = ((bx - ax) * e.uy - (by - ay) * e.ux) / cross;
+      return [ax + p.ux * t, ay + p.uy * t];
+    });
+  });
+  const doors = openings.map((o) => {
+    const q = o.thickness * 0.3, ends = [-1, 1].map((d) => {
+      const x = o.x + (o.ux * d * o.width) / 2, y = o.y + (o.uy * d * o.width) / 2; // ink ends where the opening starts
+      return drawnAt(picture, [x - o.uy * q, y + o.ux * q], [x + o.uy * q, y - o.ux * q], -d * o.ux, -d * o.uy, Math.min(reach, o.width * 0.15)) ?? 0;
+    });
+    return { ...o, width: o.width - ends[0] - ends[1], x: o.x + (o.ux * (ends[0] - ends[1])) / 2, y: o.y + (o.uy * (ends[0] - ends[1])) / 2 };
+  });
+  return { walls: rings, openings: doors };
 }
 
 function inkOf({ width: w, height: h, data }) {
@@ -360,7 +448,7 @@ async function readTexts(image, ink, ocr) {
   // keep letters with a soft edge, drop everything else
   const keep = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (letter(y * w + x)) for (let j = Math.max(0, y - 1); j <= Math.min(h - 1, y + 1); j++) for (let i = Math.max(0, x - 1); i <= Math.min(w - 1, x + 1); i++) keep[j * w + i] = 1;
-  const clean = grey.map((v, i) => (keep[i] ? v : 255)), k = Math.min(3, Math.max(1, 3000 / long)), out = [];
+  const clean = grey.map((v, i) => (keep[i] ? v : 255)), k = Math.max(1, Math.min(3.5, 30 / letter.height, 5600 / long)), out = [];
   for (const turn of [0, 1, 3, 2]) {
     const [W, H] = turn % 2 ? [h, w] : [w, h], nw = Math.round(W * k), nh = Math.round(H * k), px = new Uint8Array(nw * nh);
     const src = turn === 0 ? (x, y) => clean[y * w + x] : turn === 1 ? (x, y) => clean[(h - 1 - x) * w + y] : turn === 2 ? (x, y) => clean[(h - 1 - y) * w + (w - 1 - x)] : (x, y) => clean[x * w + (w - 1 - y)];

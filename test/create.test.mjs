@@ -7,7 +7,7 @@ import { drawingFromDxf } from '../src/create/drawing.js';
 import { traceField, ringArea, inkField, otsu, backgroundDistance, silhouetteField } from '../src/create/trace.js';
 import { Region, findWalls, findFloor, chainLoops, bounds, pointInShape } from '../src/create/shapes.js';
 import Hatch from '../src/create/dxfhatch.js';
-import { readPlan, scaleFromWriting, readRoomSize } from '../src/create/planread.js';
+import { readPlan, isPlan, sharpen, scaleFromWriting, readRoomSize } from '../src/create/planread.js';
 import { readLength, readScaleNote, scaleFromDimensions, unitFromDimensions, quarterArc } from '../src/create/scale.js';
 import { computeOutlines, planBoxes, guessMode, saveCut, objectPicture, guessUnit, guessRoles, drawingFrame, buildModel, DEFAULTS } from '../src/create/model.js';
 import { RADIUS, frameObject, planeFeatures, sampleField, surfaceNets, dropSpecks, smooth, fitToPhoto, bakeTexture } from '../src/create/full3d.js';
@@ -327,6 +327,7 @@ function perfect(turn = 0) {
 }
 
 test('plan reader: walls come out straight and doors and windows at their real width', () => {
+  assert.ok(isPlan(readPlan(perfect(2))));
   for (const turn of [0, 2, 30]) {
     const plan = readPlan(perfect(turn)), of = (t) => plan.openings.filter((o) => o.type === t);
     assert.deepEqual([of('door').length, of('window').length], [2, 1], `turned ${turn}`);
@@ -351,4 +352,18 @@ test('plan reader: written dimensions, room sizes and areas give the scale', () 
   assert.equal(areas.from, 'areas'); near(areas.metresPerPx, 1 / 40, 0.015);
   assert.equal(scaleFromWriting(plan, [t('5000', x0 + 100, 50)], ink, 1).from, 'doors', 'one number alone is not proof');
   assert.deepEqual(readRoomSize('12\'-6" x 11\'-9"').map((v) => +v.toFixed(2)), [3.81, 3.58]);
+});
+
+test('plan reader: walls and doors move onto the lines that are really drawn', () => {
+  const w = 700, h = 500, grey = new Uint8Array(w * h).fill(255), fill = (x0, y0, x1, y1, v) => { for (let y = y0; y < y1; y++) grey.fill(v, y * w + x0, y * w + x1); };
+  // filled wall ring 100..600 x 80..420, 20 px thick, with a door gap 300..390 in the top wall
+  fill(100, 80, 600, 420, 30); fill(120, 100, 580, 400, 255); fill(300, 80, 390, 100, 255);
+  const off = [[[103, 77], [598, 77], [598, 423], [103, 423]], [[117, 103], [117, 397], [577, 397], [577, 103]]];
+  const r = sharpen(off, [{ type: 'door', x: 346, y: 90, ux: 1, uy: 0, width: 84, thickness: 20 }], { w, h, grey }, 6), b = bounds([r.walls[0]]), i = bounds([r.walls[1]]);
+  for (const [got, want] of [[b.x0, 100], [b.x1, 600], [b.y0, 80], [b.y1, 420], [i.x0, 120], [i.x1, 580], [i.y0, 100], [i.y1, 400]]) assert.ok(Math.abs(got - want) < 0.9, `${got} instead of ${want}`);
+  near(r.openings[0].width, 90, 0.01); near(r.openings[0].x, 345, 0.002);
+  // two thin lines: the middle of the outline counts
+  grey.fill(255); for (const [x0, y0, x1, y1] of [[100, 80, 600, 420], [120, 100, 580, 400]]) { fill(x0 - 1, y0 - 1, x1 + 2, y1 + 2, 0); fill(x0 + 2, y0 + 2, x1 - 1, y1 - 1, 255); }
+  const t = bounds([sharpen(off, [], { w, h, grey }, 6).walls[0]]);
+  near(t.x1 - t.x0, 500, 0.002); near(t.y1 - t.y0, 340, 0.003);
 });
