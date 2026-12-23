@@ -60,7 +60,7 @@ Limits to know about:
 - One photo does not show the back or sides of an object, so **Rounded** is an approximation, not a scan. **Use AI depth** estimates the front from the photo with Depth Anything V2; it downloads a model from huggingface.co the first time.
 - Doors and windows become gaps in the walls. Windows drawn across a wall may be read as wall.
 - AutoCAD 3D solids inside a DWG use a closed format and are skipped. Export those as STEP.
-- **Licence:** DWG reading uses LibreDWG, which is **GPL-3.0**. Shipping it in a closed-source product is not allowed without taking legal advice; the alternatives are a paid DWG library (such as ODA) or accepting DXF only. It is isolated in `src/create/cad.worker.js`. STEP/IGES reading uses Open CASCADE (LGPL-2.1).
+- **Licence:** DWG reading uses LibreDWG (GPL-3.0), which is why the app is GPL-3.0 as a whole. A closed-source version would have to leave it out (it is isolated in `src/create/cad.worker.js`) or use a paid DWG library such as ODA. STEP/IGES reading uses Open CASCADE (LGPL-2.1).
 
 Code: `src/create/`. `sources.js` opens files, `cad.worker.js` and `drawing.js` read CAD, `trace.js` finds outlines in pictures, `shapes.js` finds walls and floors, `build.js` makes the geometry, `model.js` ties them together and `dialog.js` is the interface. Run the geometry checks with `npm test`.
 
@@ -109,3 +109,11 @@ The triangle order of the model never changes, so Material IDs are stored as one
 ## Not in this prototype
 
 Manual seam marking with seam-based (LSCM) unwrapping, pin and relax, FBX import (planned through the server converter), the client viewer, real-time collaboration, and the backend. All of these are in the MVP plan in the spec.
+
+## Licence
+
+Copyright (C) 2026 the 3D Studio authors.
+
+This program is free software: you can redistribute it and/or modify it under the terms of version 3 of the GNU General Public License as published by the Free Software Foundation. It comes with no warranty. See [LICENSE](LICENSE).
+
+Third-party components keep their own licences, listed in [public/notices.txt](public/notices.txt).
