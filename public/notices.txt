@@ -1,4 +1,12 @@
-3D Studio: open-source notices
+3D Studio: licence and open-source notices
+
+Copyright (C) 2026 the 3D Studio authors.
+This program is free software: you can redistribute it and/or modify it under the
+terms of version 3 of the GNU General Public License as published by the Free
+Software Foundation. It is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. The full licence is in LICENSE.txt, next to
+this file.
 
 Source code of this app, including build instructions:
 https://github.com/burhanghadiwala-hue/3d-studio-prototype
