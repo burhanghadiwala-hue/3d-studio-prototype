@@ -84,6 +84,8 @@ function evidence(grid, x, y, nx, ny, d, t) {
 }
 
 const quad = (x, y, nx, ny, d, t) => { const h = t / 2; return [[x + ny * h, y - nx * h], [x + nx * d + ny * h, y + ny * d - nx * h], [x + nx * d - ny * h, y + ny * d + nx * h], [x - ny * h, y + nx * h]]; };
+// x, y = middle of the opening
+export const makeOpening = (type, x, y, ux, uy, width, thickness, swing) => opening(type, x - (ux * width) / 2, y - (uy * width) / 2, ux, uy, width, thickness, swing);
 const opening = (type, x, y, nx, ny, d, t, swing) => ({ type, width: d, thickness: t, swing, x: x + (nx * d) / 2, y: y + (ny * d) / 2, ux: nx, uy: ny, outer: quad(x, y, nx, ny, d, t), holes: [] });
 
 // Windows drawn across an unbroken wall: a thin line between the two wall faces.

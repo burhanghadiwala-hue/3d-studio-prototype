@@ -28,6 +28,10 @@ TripoSR (Tripo AI and Stability AI; ONNX version by cgb), downloaded only when F
   includes the DINO ViT-B/16 image encoder, Apache-2.0  https://github.com/facebookresearch/dino
 BiRefNet lite (ONNX version by studioludens), downloaded only when a photo is cut out with AI
   MIT  https://huggingface.co/ZhengPeng7/BiRefNet_lite  https://huggingface.co/studioludens/birefnet-lite-512
+Plan reader network (src/create/plan-net.onnx), part of this app and under its licence.
+  Trained by us only on plans drawn by our own generator; no outside drawings were used. See training/.
+Tesseract OCR (via tesseract.js-core and @tesseract.js-data/eng), reads dimensions on pictures of plans
+  Apache-2.0  https://github.com/naptha/tesseract.js-core  https://github.com/tesseract-ocr/tesseract
 ONNX Runtime Web
   MIT  https://github.com/microsoft/onnxruntime
 three.js 0.180.0 (includes the Draco decoder, Apache-2.0)

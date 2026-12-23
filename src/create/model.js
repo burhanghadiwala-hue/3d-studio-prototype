@@ -1,8 +1,9 @@
 // The Create 3D pipeline without any UI: source + settings -> outlines -> geometry.
 import { traceField, otsu, inkField, backgroundDistance, silhouetteField, boxBlur, luminance } from './trace.js';
 import { Region, findWalls, findFloor, chainLoops, bounds, pointInShape } from './shapes.js';
-import { findOpenings } from './openings.js';
-import { scaleFromDoors, quarterArc } from './scale.js';
+import { findOpenings, makeOpening } from './openings.js';
+import { findPlans } from './plans.js';
+import { scaleFromDoors, unitFromDimensions, quarterArc } from './scale.js';
 import { openingParts, extrudeUp, floorSlab, extrudePart, revolve, inflate, relief, facesGeometry } from './build.js';
 
 export const MODES = {
@@ -16,11 +17,11 @@ export const MODES = {
 };
 
 export const DEFAULTS = {
-  mode: 'layout', crop: null, erased: [],
+  mode: 'layout', crop: null, plan: -1, erased: [],
   threshold: null, tolerance: null, keepHoles: false,
   metresPerPx: null, unit: null, size: null,
   wallStyle: 'auto', wallHeight: 2.7, thickness: 0.12, maxWall: 0.35, objectHeight: 0.75, floor: 'drawing',
-  exact: true, openings: true, openingEdits: [], doorHeight: 2.1, sill: 0.9, windowTop: 2.1, doorPanels: true,
+  exact: true, smart: true, openings: true, openingEdits: [], doorHeight: 2.1, sill: 0.9, windowTop: 2.1, doorPanels: true,
   roles: {}, depth: 0.1, bevel: true, axis: 'centre', fullness: 1, reliefHeight: 0.12, smooth: 0.008, invert: false, aiDepth: false, tilt: 0,
 };
 
@@ -90,8 +91,10 @@ export function guessPictureScale(source, s) {
 }
 
 // Drawings can have stray items far away; centre and frame on where most of the content is.
+const fillPaths = (d) => (d.fills ?? []).map((f) => ({ pts: f.rings[0], closed: true, layer: f.layer }));
 export function drawingFrame(drawing) {
-  const boxes = drawing.paths.length ? drawing.paths.map((p) => bounds([p.pts])) : drawing.faces.map((f) => bounds([f.pts]));
+  const drawn = [...drawing.paths, ...fillPaths(drawing)];
+  const boxes = drawn.length ? drawn.map((p) => bounds([p.pts])) : drawing.faces.map((f) => bounds([f.pts]));
   const q = (vals, t) => vals.sort((a, b) => a - b)[Math.min(vals.length - 1, Math.floor(t * vals.length))];
   const cut = boxes.length > 30 ? 0.03 : 0;
   const lo = (k) => q(boxes.map((b) => b[k]), cut), hi = (k) => q(boxes.map((b) => b[k]), 1 - cut);
@@ -102,7 +105,15 @@ export function drawingFrame(drawing) {
 // The unit saved in a drawing is often wrong, so check it against the width of the doors.
 export function guessUnit(source, frame) {
   const saved = source.drawing.metresPerUnit, candidates = [0.001, 0.01, 1, 0.0254, 0.3048];
-  const doors = scaleFromDoors(source.drawing.paths, saved ? [saved, ...candidates] : candidates);
+  const units = saved ? [saved, ...candidates] : candidates;
+  const doors = scaleFromDoors(source.drawing.paths, units);
+  // what is written on the dimensions settles it; "250" can be mm or cm, so doors and the saved unit break ties
+  const dimensions = source.drawing.dimensions ?? [], best = unitFromDimensions(dimensions, units);
+  if (best) {
+    const same = (k) => { const q = k && unitFromDimensions(dimensions, [k]); return q && q.count >= best.count ? q : null; };
+    const d = same(doors?.k) ?? same(saved) ?? best;
+    if (d.count > 1 || d.k === saved || d.k === doors?.k) return { unit: d.k, from: 'written', count: d.count, wrong: d.wrong, saved };
+  }
   if (doors && doors.k !== saved) {
     const own = saved && scaleFromDoors(source.drawing.paths, [saved]);
     if (!own) return { unit: doors.k, from: 'doors', count: doors.count, saved };
@@ -110,6 +121,12 @@ export function guessUnit(source, frame) {
   if (saved) return { unit: saved, from: doors ? 'checked' : 'file', count: doors?.count };
   const s = Math.max(frame.w, frame.h);
   return { unit: s > 2000 ? 0.001 : s > 200 ? 0.01 : 1, from: 'guess' };
+}
+
+// Separate drawings in the file, as boxes in preview coordinates (Y down)
+export function planBoxes(source, unit) {
+  const paths = [...source.drawing.paths, ...fillPaths(source.drawing)].filter((p) => source.visible.has(p.layer));
+  return findPlans(paths, unit, (l) => source.walls?.has(l)).map((g) => ({ ...g, y0: -g.y1, y1: -g.y0 }));
 }
 
 function cropped(image, crop) {
@@ -127,6 +144,9 @@ const cutKey = (s) => JSON.stringify(s.crop);
 // Object found by AI in the current crop (see photo3d.js), 0..1 per pixel
 export const savedCut = (source, s) => source.cuts?.get(cutKey(s));
 export function saveCut(source, s, mask) { (source.cuts ??= new Map()).set(cutKey(s), mask); }
+// The plan as read by the network in the current crop (see planread.js)
+export const savedScan = (source, s) => source.scans?.get(cutKey(s));
+export function saveScan(source, s, scan) { (source.scans ??= new Map()).set(cutKey(s), scan); }
 export const croppedPicture = (source, s) => cropped(source.image, s.crop).image;
 
 function prepared(source, s, what) {
@@ -163,6 +183,8 @@ export function computeOutlines(source, s) {
     return { ...base, main: [{ outer: [a, [b[0], a[1]], b, [a[0], b[1]]], holes: [] }], hidden: [] };
   }
   if (layout && s.exact && source.vector) return { ...base, ...vectorLayout(R, source, s, toWorld, m) };
+  const scan = layout && s.smart && s.wallStyle === 'auto' && savedScan(source, s);
+  if (scan && scan.walls.length) return { ...base, ...scannedLayout(R, scan, s, toWorld, m) };
   if (layout) {
     const p = prepared(source, s, 'ink');
     const rings = traceField(p.field, p.w, p.h, s.threshold ?? p.auto).map((r) => r.map(([x, y]) => toWorld(x + p.ox, y + p.oy)));
@@ -212,6 +234,18 @@ function erase(shapes, s, toWorld) {
 // Door swings are not part of the wall they touch
 const notSwing = (l) => { const q = quarterArc(l); return q < 0.4 || q > 1.6; };
 
+// Walls and openings found by the plan network
+function scannedLayout(R, scan, s, toWorld, m) {
+  const ox = Math.max(0, Math.floor(s.crop?.x0 ?? 0)), oy = Math.max(0, Math.floor(s.crop?.y0 ?? 0));
+  const all = R.fromRings(scan.walls.map((r) => r.map(([x, y]) => toWorld(x + ox, y + oy))));
+  const openings = !s.openings ? [] : scan.openings.map((o) => {
+    const [x, y] = toWorld(o.x + ox, o.y + oy);
+    return makeOpening(o.type, x, y, o.ux, -o.uy, o.width * m, o.thickness * m, o.type === 'door');
+  });
+  const cuts = openings.map((o) => R.toInt(makeOpening('open', o.x, o.y, o.ux, o.uy, o.width, o.thickness * 1.1 + 0.02).outer));
+  return finishLayout(R, 'read', { walls: cuts.length ? R.difference(all, cuts) : all, openings }, [], s, toWorld);
+}
+
 // Walls from the exact lines stored in a PDF
 function vectorLayout(R, source, s, toWorld, m) {
   const c = s.crop, world = (pts) => pts.map(([x, y]) => toWorld(x, y));
@@ -231,6 +265,10 @@ function vectorLayout(R, source, s, toWorld, m) {
 function layoutOutlines(R, ink, objects, s, toWorld) {
   const { style, walls } = findWalls(R, ink, { style: s.wallStyle, thickness: s.thickness, maxWall: s.maxWall, minWall: Math.min(0.06, s.maxWall / 2) });
   const cut = s.openings ? findOpenings(R, walls, { drawn: ink.drawn, inkPaths: ink.detail ?? ink.ink, style, inkWidth: ink.inkWidth, maxWall: s.maxWall, tolerance: ink.tolerance }) : { walls, openings: [] };
+  return finishLayout(R, style, cut, objects, s, toWorld);
+}
+
+function finishLayout(R, style, cut, objects, s, toWorld) {
   for (const { at, type } of s.openingEdits) {
     const [x, y] = toWorld(...at), o = cut.openings.find((q) => pointInShape(x, y, q));
     if (o) Object.assign(o, { type, swing: true });
@@ -264,19 +302,23 @@ function drawingOutlines(source, s) {
   };
   const place = (p) => ({ closed: p.closed, block: p.block, layer: p.layer, pts: p.pts.map(([x, y]) => [(x - frame.cx) * u, (y - frame.cy) * u]) });
   const take = (role) => drawing.paths.filter((p) => s.roles[p.layer] === role && inCrop(p)).map(place);
+  // filled or hatched walls; wide areas are floors or ground
+  const wallFills = s.mode !== 'layout' ? [] : (drawing.fills ?? []).filter((f) => (s.roles[f.layer] === 'wall' || (s.roles[f.layer] !== 'object' && WALLS.test(f.layer) && source.visible.has(f.layer))) && inCrop({ pts: f.rings[0] }))
+    .map((f) => f.rings.map((r) => r.map(([x, y]) => [(x - frame.cx) * u, (y - frame.cy) * u])));
   const lines = take('wall').filter((l) => s.mode !== 'layout' || notSwing(l)), others = take('object');
-  const b = bounds([...lines, ...others].map((p) => p.pts));
+  const b = bounds([...lines, ...others].map((p) => p.pts).concat(wallFills.flat()));
   const extent = Math.max(b.x1 - b.x0, b.y1 - b.y0, Math.abs(b.x0), Math.abs(b.x1), Math.abs(b.y0), Math.abs(b.y1)) || 1;
   const R = new Region(Number.isFinite(extent) ? extent : 1);
   const base = { R, toView, toWorld, uvAt: null, metres: true };
   if (s.mode === 'faces') return { ...base, main: [], hidden: [] };
   const loops = (paths) => R.fromRings(chainLoops(paths, extent * 2e-5));
   if (s.mode === 'layout') {
-    if (!lines.length) return { ...base, main: [], hidden: [], objects: furniture(R, others, loops, s), openings: [], floor: [] };
+    const solid = wallFills.map((f) => R.fromRings(f)).filter((f) => { const len = f.reduce((n, r) => n + r.reduce((m, a, i) => m + Math.hypot(a.X - r[(i + 1) % r.length].X, a.Y - r[(i + 1) % r.length].Y), 0), 0) / R.S; const t = (2 * Math.abs(R.area(f))) / (len || 1); return t > 0.03 && t < s.maxWall * 1.6; }).flat();
+    if (!lines.length && !solid.length) return { ...base, main: [], hidden: [], objects: furniture(R, others, loops, s), openings: [], floor: [] };
     const inkWidth = 0.004;
     // doors and windows are usually on their own layers
     const detail = drawing.paths.filter((p) => s.roles[p.layer] !== 'object' && !NOTES.test(p.layer) && source.visible.has(p.layer) && inCrop(p)).map(place);
-    return { ...base, ...layoutOutlines(R, { ink: R.strokes(lines, inkWidth / 2), lines, inkWidth, drawn: { lines: detail }, detail: R.strokes(detail, inkWidth / 2) }, furniture(R, others, loops, s), s, toWorld) };
+    return { ...base, ...layoutOutlines(R, { ink: solid.length ? R.union([...R.strokes(lines, inkWidth / 2), ...solid]) : R.strokes(lines, inkWidth / 2), solid, lines, inkWidth, drawn: { lines: detail }, detail: R.strokes(detail, inkWidth / 2) }, furniture(R, others, loops, s), s, toWorld) };
   }
   let region = loops([...lines, ...others]);
   if (!region.length) region = R.strokes([...lines, ...others], extent * 0.004); // nothing closed: give the lines a width

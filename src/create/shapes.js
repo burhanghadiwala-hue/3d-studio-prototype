@@ -95,7 +95,7 @@ export class Region {
 //  solid : walls drawn filled in       -> keep what is thicker than minWall
 //  double: walls drawn as two lines    -> fill gaps up to maxWall, then as above
 //  single: walls drawn as one line     -> thicken every line to `thickness`
-export function findWalls(R, { ink, lines, inkWidth = 0, filled = !lines }, { style = 'auto', minWall = 0.06, maxWall = 0.35, thickness = 0.12, minLength = 0.4 }) {
+export function findWalls(R, { ink, lines, solid: given, inkWidth = 0, filled = !lines }, { style = 'auto', minWall = 0.06, maxWall = 0.35, thickness = 0.12, minLength = 0.4 }) {
   const open = (p) => R.offset(R.offset(p, -minWall / 2), minWall / 2);
   // exact lines were given a small width for the maths; take it off again
   const solid = () => R.offset(R.dropSmall(open(ink), Math.min(minLength, maxWall * 0.6)), lines ? -inkWidth / 2 : 0);
@@ -108,6 +108,8 @@ export function findWalls(R, { ink, lines, inkWidth = 0, filled = !lines }, { st
   if (style !== 'auto') return { style, walls: { solid, double, single }[style]() };
 
   const s = filled ? solid() : [], d = double();
+  // hatched walls from a CAD file are certain; add the walls that are only drawn as two lines
+  if (given?.length) return { style: 'solid', walls: R.union([...given, ...d]) };
   const aS = R.area(s), aD = R.area(d);
   if (aS > 0 && aS > aD * 0.35) return { style: 'solid', walls: s };
   const one = single();

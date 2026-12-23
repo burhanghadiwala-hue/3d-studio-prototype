@@ -6,8 +6,10 @@ import DxfParser from 'dxf-parser';
 import { drawingFromDxf } from '../src/create/drawing.js';
 import { traceField, ringArea, inkField, otsu, backgroundDistance, silhouetteField } from '../src/create/trace.js';
 import { Region, findWalls, findFloor, chainLoops, bounds, pointInShape } from '../src/create/shapes.js';
-import { readLength, readScaleNote, scaleFromDimensions, quarterArc } from '../src/create/scale.js';
-import { computeOutlines, guessMode, saveCut, objectPicture, guessUnit, guessRoles, drawingFrame, buildModel, DEFAULTS } from '../src/create/model.js';
+import Hatch from '../src/create/dxfhatch.js';
+import { readPlan, isPlan, sharpen, scaleFromWriting, readRoomSize } from '../src/create/planread.js';
+import { readLength, readScaleNote, scaleFromDimensions, unitFromDimensions, quarterArc } from '../src/create/scale.js';
+import { computeOutlines, planBoxes, guessMode, saveCut, objectPicture, guessUnit, guessRoles, drawingFrame, buildModel, DEFAULTS } from '../src/create/model.js';
 import { RADIUS, frameObject, planeFeatures, sampleField, surfaceNets, dropSpecks, smooth, fitToPhoto, bakeTexture } from '../src/create/full3d.js';
 import { extrudeUp, extrudePart, revolve, inflate, relief } from '../src/create/build.js';
 
@@ -266,4 +268,102 @@ test('photos: product shots are not taken for plans, and the AI cut-out is used'
   s.erased = [[500, 150]];
   const { alpha } = objectPicture(source, s, computeOutlines(source, s));
   assert.equal(alpha[150 * 600 + 300], 1); assert.equal(alpha[150 * 600 + 500], 0); assert.equal(alpha.subarray(0, 600).some(Boolean), false);
+});
+
+// 6 x 4 m room with hatched walls 0.2 m thick, drawn as hatches only, plus written dimensions, a second
+// drawing beside it and a stray line far away. `k` = metres per drawing unit.
+function hatchedDxf(k, saved, label = (m) => String(Math.round(m * 1000))) {
+  const o = [], add = (...p) => o.push(...p), v = (m) => (m / k).toFixed(6);
+  const line = (l, a, b, c, d) => add(0, 'LINE', 8, l, 10, v(a), 20, v(b), 11, v(c), 21, v(d));
+  const hatch = (x0, y0, x1, y1, poly) => {
+    const p = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    add(0, 'HATCH', 8, 'A-WALL', 10, 0, 20, 0, 30, 0, 2, 'ANSI31', 70, 0, 71, 0, 91, 1);
+    if (poly) { add(92, 3, 72, 0, 73, 1, 93, 4); for (const [x, y] of p) add(10, v(x), 20, v(y)); }
+    else { add(92, 1, 93, 4); p.forEach(([x, y], i) => add(72, 1, 10, v(x), 20, v(y), 11, v(p[(i + 1) % 4][0]), 21, v(p[(i + 1) % 4][1]))); }
+    add(97, 0, 75, 0, 76, 1, 98, 1, 10, 0, 20, 0);
+  };
+  const dim = (x0, y0, x1, y1, turn) => add(0, 'DIMENSION', 8, 'A-DIMS', 10, v(x0), 20, v(y0), 70, 32, 1, label(Math.hypot(x1 - x0, y1 - y0)), 13, v(x0), 23, v(y0), 14, v(x1), 24, v(y1), 50, turn);
+  add(0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, saved, 0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES');
+  hatch(0, 0, 2, 0.2, true); hatch(2.9, 0, 6, 0.2, false); hatch(0, 3.8, 6, 4, true); hatch(0, 0.2, 0.2, 3.8, false); hatch(5.8, 0.2, 6, 3.8, true);
+  line('A-DOOR', 2, 0.2, 2, 1.1); add(0, 'ARC', 8, 'A-DOOR', 10, v(2), 20, v(0.2), 40, v(0.9), 50, 0, 51, 90);
+  dim(0, -1, 6, -1, 0); dim(-1, 0, -1, 4, 90); dim(0, -1.5, 2, -1.5, 0);
+  for (let i = 0; i < 4; i++) { line('A-ELEV', 20, i, 30, i); line('A-ELEV', 20 + i * 3, 0, 20 + i * 3, 3); }
+  line('A-WALL', 3000, 2000, 3001, 2000);
+  add(0, 'ENDSEC', 0, 'EOF');
+  const parser = new DxfParser(); parser.registerEntityHandler(Hatch);
+  const drawing = drawingFromDxf(parser.parseSync(o.join('\n')));
+  const source = { type: 'drawing', drawing, visible: new Set(drawing.layers.map((l) => l.name)), frame: drawingFrame(drawing) };
+  return source;
+}
+
+test('hatched walls, written dimensions and stray items: the size is exact', () => {
+  for (const [k, saved, label] of [[0.001, 4], [0.01, 4, (m) => m.toFixed(2)], [0.0254, 0, (m) => `${Math.floor(m / 0.3048)}'-${((m / 0.3048 % 1) * 12).toFixed(1)}"`]]) {
+    const source = hatchedDxf(k, saved, label), g = guessUnit(source, source.frame), roles = guessRoles(source.drawing.layers);
+    assert.deepEqual([g.unit, g.from, g.count], [k, 'written', 3]);
+    source.walls = new Set(['A-WALL']);
+    const plans = planBoxes(source, g.unit);
+    assert.ok(plans.length === 2 && plans[0].doors === 1, 'the plan comes before the elevation');
+    const o = computeOutlines(source, { ...DEFAULTS, mode: 'layout', unit: k, roles, crop: plans[0] }), b = bounds(o.main.map((q) => q.outer));
+    near(b.x1 - b.x0, 6, 0.001); near(b.y1 - b.y0, 4, 0.001);
+    assert.equal(o.openings.length, 1); near(o.openings[0].width, 0.9, 0.003);
+    near(o.R.area(o.main.flatMap((q) => [q.outer, ...q.holes]).map((r) => o.R.toInt(r))), 6 * 4 - 5.6 * 3.6 - 0.9 * 0.2, 0.01);
+  }
+  // a dimension typed over by hand is reported, not believed
+  const u = unitFromDimensions([{ text: '6000', length: 6000 }, { text: '4000', length: 4000 }, { text: '2500', length: 2000 }], [0.001, 0.01, 1]);
+  assert.equal(u.k, 0.001); assert.equal(u.wrong[0].text, '2500');
+});
+
+// What a perfect network would say about a 10 x 7 m plan at 40 px per metre, turned by `turn` degrees
+function perfect(turn = 0) {
+  const w = 560, h = 460, p = { w, h, wall: new Float32Array(w * h), door: new Float32Array(w * h), window: new Float32Array(w * h) };
+  const c = Math.cos((turn * Math.PI) / 180), s = Math.sin((turn * Math.PI) / 180), inside = (x, y, [a, b, d, e]) => x >= a && y >= b && x < d && y < e;
+  const walls = [[0, 0, 10, 0.3], [0, 6.7, 10, 7], [0, 0, 0.3, 7], [9.7, 0, 10, 7], [5, 0, 5.1, 7]], doors = [[5, 2, 5.1, 2.9], [7, 6.7, 7.9, 7]], windows = [[1.5, 0, 3, 0.3]];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let k = 0; k < 9; k++) {
+    const dx = (x + ((k % 3) + 0.5) / 3 - w / 2) / 40, dy = (y + (((k / 3) | 0) + 0.5) / 3 - h / 2) / 40, u = dx * c + dy * s + 5, v = -dx * s + dy * c + 3.5, q = [u, v];
+    const into = doors.some((r) => inside(...q, r)) ? p.door : windows.some((r) => inside(...q, r)) ? p.window : walls.some((r) => inside(...q, r)) ? p.wall : null;
+    if (into) into[y * w + x] += 1 / 9;
+  }
+  return p;
+}
+
+test('plan reader: walls come out straight and doors and windows at their real width', () => {
+  assert.ok(isPlan(readPlan(perfect(2))));
+  for (const turn of [0, 2, 30]) {
+    const plan = readPlan(perfect(turn)), of = (t) => plan.openings.filter((o) => o.type === t);
+    assert.deepEqual([of('door').length, of('window').length], [2, 1], `turned ${turn}`);
+    for (const o of of('door')) near(o.width / 40, 0.9, 0.05, 'door'); near(of('window')[0].width / 40, 1.5, 0.03, 'window');
+    const a = (turn * Math.PI) / 180, along = plan.rings.flat().map(([x, y]) => x * Math.cos(a) + y * Math.sin(a)), across = plan.rings.flat().map(([x, y]) => -x * Math.sin(a) + y * Math.cos(a));
+    near((Math.max(...along) - Math.min(...along)) / 40, 10, 0.004); near((Math.max(...across) - Math.min(...across)) / 40, 7, 0.006);
+    assert.ok(plan.rings.every((r) => r.length <= 8), 'no ragged edges');
+  }
+});
+
+test('plan reader: written dimensions, room sizes and areas give the scale', () => {
+  const plan = readPlan(perfect()), w = 560, h = 460, ink = { w, h, data: new Uint8Array(w * h) }, x0 = (w - 400) / 2, y0 = (h - 280) / 2;
+  const row = (y, a, b) => { for (let x = a; x <= b; x++) ink.data[y * w + x] = 1; }, tick = (x, y) => { for (let d = -7; d <= 7; d++) ink.data[(y + d) * w + x] = 1; };
+  // a chain 5000 + 5000 and a total of 10000 above the plan
+  row(60, x0, x0 + 400); [x0, x0 + 200, x0 + 400].forEach((x) => tick(x, 60)); row(30, x0, x0 + 400); [x0, x0 + 400].forEach((x) => tick(x, 30));
+  const t = (str, x, y) => ({ str, x, y, w: 26, h: 10, vertical: false });
+  const dims = scaleFromWriting(plan, [t('5000', x0 + 100, 50), t('5000', x0 + 300, 50), t('10000', x0 + 200, 20), t('101', x0 + 90, 200)], ink, 1);
+  assert.equal(dims.from, 'read'); near(dims.metresPerPx, 1 / 40, 0.003);
+  const rooms = scaleFromWriting(plan, [t('4.70 x 6.40 m', x0 + 100, y0 + 140), t('4.60 x 6.40', x0 + 300, y0 + 140)], ink, 1);
+  assert.equal(rooms.from, 'rooms'); near(rooms.metresPerPx, 1 / 40, 0.01);
+  const areas = scaleFromWriting(plan, [t('30,1 m²', x0 + 100, y0 + 140), t('29.4 m2', x0 + 300, y0 + 140)], ink, 1);
+  assert.equal(areas.from, 'areas'); near(areas.metresPerPx, 1 / 40, 0.015);
+  assert.equal(scaleFromWriting(plan, [t('5000', x0 + 100, 50)], ink, 1).from, 'doors', 'one number alone is not proof');
+  assert.deepEqual(readRoomSize('12\'-6" x 11\'-9"').map((v) => +v.toFixed(2)), [3.81, 3.58]);
+});
+
+test('plan reader: walls and doors move onto the lines that are really drawn', () => {
+  const w = 700, h = 500, grey = new Uint8Array(w * h).fill(255), fill = (x0, y0, x1, y1, v) => { for (let y = y0; y < y1; y++) grey.fill(v, y * w + x0, y * w + x1); };
+  // filled wall ring 100..600 x 80..420, 20 px thick, with a door gap 300..390 in the top wall
+  fill(100, 80, 600, 420, 30); fill(120, 100, 580, 400, 255); fill(300, 80, 390, 100, 255);
+  const off = [[[103, 77], [598, 77], [598, 423], [103, 423]], [[117, 103], [117, 397], [577, 397], [577, 103]]];
+  const r = sharpen(off, [{ type: 'door', x: 346, y: 90, ux: 1, uy: 0, width: 84, thickness: 20 }], { w, h, grey }, 6), b = bounds([r.walls[0]]), i = bounds([r.walls[1]]);
+  for (const [got, want] of [[b.x0, 100], [b.x1, 600], [b.y0, 80], [b.y1, 420], [i.x0, 120], [i.x1, 580], [i.y0, 100], [i.y1, 400]]) assert.ok(Math.abs(got - want) < 0.9, `${got} instead of ${want}`);
+  near(r.openings[0].width, 90, 0.01); near(r.openings[0].x, 345, 0.002);
+  // two thin lines: the middle of the outline counts
+  grey.fill(255); for (const [x0, y0, x1, y1] of [[100, 80, 600, 420], [120, 100, 580, 400]]) { fill(x0 - 1, y0 - 1, x1 + 2, y1 + 2, 0); fill(x0 + 2, y0 + 2, x1 - 1, y1 - 1, 255); }
+  const t = bounds([sharpen(off, [], { w, h, grey }, 6).walls[0]]);
+  near(t.x1 - t.x0, 500, 0.002); near(t.y1 - t.y0, 340, 0.003);
 });

@@ -61,9 +61,10 @@ The preview shows what was detected before anything is built. Use **Set scale** 
 **How sizes are worked out**, most reliable first. The dialog always says which one was used, and shows the overall size and the width of each opening so they can be checked.
 
 1. **Dimensions on a PDF.** Lines and text are read from the PDF itself, not from its picture. Each dimension gives a scale, and the one most of them agree on is used.
-2. **Units in a DWG or DXF**, checked against door widths, because the saved unit is often wrong.
-3. **A scale note** such as 1:50, which only holds if the PDF was not resized.
-4. **Door widths.** An estimate, typically a few percent off. Pictures always need **Set scale** for exact sizes.
+2. **Units in a DWG or DXF**, checked against the dimensions in the drawing and against door widths, because the saved unit is often wrong. Dimensions that do not match what is drawn are pointed out.
+3. **Sizes written on a picture**: dimensions along a line, room sizes such as 3.2 × 4.1 m, or areas in m². At least two must agree.
+4. **A scale note** such as 1:50, which only holds if the PDF was not resized.
+5. **Door widths.** An estimate, often 5 to 10 percent off. Use **Set scale** for exact sizes.
 
 Use **Doors & windows** above the preview to change an opening between door, window, open gap and solid wall.
 
@@ -71,12 +72,14 @@ Limits to know about:
 
 - **Full 3D** uses BiRefNet lite and TripoSR, 583 MB together, downloaded from huggingface.co the first time and then kept by the browser. Everything runs on the device: on a graphics card where WebGPU works, otherwise on the processor (1.5 to 3 minutes). It needs about 2 GB of free memory, so phones start on **Rounded** instead. It works on one object at a time; for a photo of a room, crop to one piece. It is left out of `npm run build:hosted`.
 - One photo does not show the back or sides of an object, so those are an estimate in every mode, not a scan. The front matches the photo's outline, and sizes are right only after the real size is entered. **Use AI depth** estimates the front from the photo with Depth Anything V2; it downloads a model from huggingface.co the first time.
+- **Pictures of plans** are read by a small network that comes with the app (`src/create/plan-net.onnx`). It was trained only on plans drawn by our own generator, see `training/`. It can still miss or misread things on blurred or unusual drawings, so compare the preview with the plan. A DWG, DXF or PDF with real lines is always more exact than a picture.
+- A DWG or DXF often holds several drawings. They are separated by the empty space between them, and **Which drawing?** picks one.
 - Heights are not on a plan. Doors, window bottoms and tops, and walls use the heights set in the dialog.
 - Doors and windows are found from gaps in walls, door swings and glass lines. Small or blurred pictures can miss some, and openings that were missed can't be added by hand yet.
 - AutoCAD 3D solids inside a DWG use a closed format and are skipped. Export those as STEP.
 - **Licence:** DWG reading uses LibreDWG (GPL-3.0), which is why the app is GPL-3.0 as a whole. A closed-source version would have to leave it out (it is isolated in `src/create/cad.worker.js`) or use a paid DWG library such as ODA. STEP/IGES reading uses Open CASCADE (LGPL-2.1).
 
-Code: `src/create/`. `sources.js` opens files, `cad.worker.js` and `drawing.js` read CAD, `trace.js` finds outlines in pictures, `pdfvector.js` reads exact lines from PDFs, `scale.js` works out the real size, `shapes.js` finds walls and floors, `openings.js` finds doors and windows, `build.js` makes the geometry, `model.js` ties them together and `dialog.js` is the interface. Run the geometry checks with `npm test`.
+Code: `src/create/`. `sources.js` opens files, `cad.worker.js` and `drawing.js` read CAD, `trace.js` finds outlines in pictures, `pdfvector.js` reads exact lines from PDFs, `scale.js` works out the real size, `shapes.js` finds walls and floors, `openings.js` finds doors and windows, `plans.js` separates the drawings in a CAD file, `plan.worker.js`, `planread.js` and `ocr.js` read pictures of plans, `build.js` makes the geometry, `model.js` ties them together and `dialog.js` is the interface. Run the geometry checks with `npm test`.
 
 ## Findings
 

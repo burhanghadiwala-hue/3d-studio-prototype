@@ -101,3 +101,18 @@ export function planScale({ texts, lines, paper }) {
   if (doors) return { metresPerPx: doors.k, from: 'doors', count: doors.count };
   return { metresPerPx: paper * 100, from: 'guess' };
 }
+
+// Checks the drawing unit of a CAD file against what is written on its dimensions.
+// dimensions: [{ text, length in drawing units }]. Returns { k, count, wrong } or null.
+export function unitFromDimensions(dimensions, candidates) {
+  const list = dimensions.map((d) => ({ ...d, lengths: readLength(d.text ?? '') })).filter((d) => d.lengths.length);
+  if (!list.length) return null;
+  const close = (d, k) => d.lengths.findIndex((m) => Math.abs((d.length * k) / m - 1) < 0.015 || Math.abs(d.length * k - m) < 0.0051);
+  let best = null;
+  candidates.forEach((k, order) => {
+    const ranks = list.map((d) => close(d, k)), count = ranks.filter((r) => r >= 0).length;
+    const score = count - ranks.filter((r) => r > 0).length * 0.3 - order * 0.01;
+    if (count && (!best || score > best.score)) best = { k, count, score, wrong: list.filter((_, i) => ranks[i] < 0) };
+  });
+  return best && best.count >= Math.max(1, list.length * 0.4) ? { k: best.k, count: best.count, wrong: best.wrong } : null;
+}

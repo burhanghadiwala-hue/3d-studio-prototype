@@ -1,6 +1,7 @@
 // Reads CAD files off the main thread. Each parser is loaded only when a file needs it.
 import dwgWasm from '../../node_modules/@mlightcad/libredwg-web/wasm/libredwg-web.wasm?url';
 import occtWasm from 'occt-import-js/dist/occt-import-js.wasm?url';
+import Hatch from './dxfhatch.js';
 import { drawingFromDxf, drawingFromDwg } from './drawing.js';
 
 async function viaLibreDwg(buffer, kind) {
@@ -21,7 +22,9 @@ async function readDxf(buffer) {
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { text = new TextDecoder('windows-1252').decode(bytes); }
   try {
     const { default: DxfParser } = await import('dxf-parser');
-    return drawingFromDxf(new DxfParser().parseSync(text));
+    const parser = new DxfParser();
+    parser.registerEntityHandler(Hatch);
+    return drawingFromDxf(parser.parseSync(text));
   } catch (err) {
     console.warn('dxf-parser failed, trying LibreDWG', err);
     return viaLibreDwg(buffer, 'DXF');

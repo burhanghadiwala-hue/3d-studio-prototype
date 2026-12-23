@@ -8,7 +8,7 @@ const UNIT_METRES = { 1: 0.0254, 2: 0.3048, 4: 0.001, 5: 0.01, 6: 1, 7: 1000, 9:
 const TAU = Math.PI * 2;
 const ARC_STEP = Math.PI / 24;
 const IGNORED = new Set(['TEXT', 'MTEXT', 'ATTRIB', 'ATTDEF', 'DIMENSION', 'LEADER', 'MULTILEADER', 'MLEADER', 'TOLERANCE',
-  'POINT', 'VIEWPORT', 'XLINE', 'RAY', 'WIPEOUT', 'ACAD_TABLE', 'TABLE', 'IMAGE', 'OLE2FRAME', 'SEQEND', 'HATCH']);
+  'POINT', 'VIEWPORT', 'XLINE', 'RAY', 'WIPEOUT', 'ACAD_TABLE', 'TABLE', 'IMAGE', 'OLE2FRAME', 'SEQEND']);
 
 function arcPoints(cx, cy, r, a0, a1) {
   let sweep = (a1 - a0) % TAU;
@@ -144,6 +144,47 @@ function entityToGeometry(e) {
   }
 }
 
+// Outline of a filled or patterned area, which is how many offices draw walls
+function hatchRings(e) {
+  const rings = [];
+  for (const path of e.boundaryPaths ?? []) {
+    let pts = [];
+    if (path.vertices) pts = bulgePoints(path.vertices, true);
+    else for (const g of path.edges ?? []) {
+      let part = [];
+      if (g.type === 1) part = [[g.start.x, g.start.y], [g.end.x, g.end.y]];
+      if (g.type === 2 || g.type === 3) {
+        const cw = g.isCCW === false || g.isCCW === 0, [a, b] = cw ? [-g.endAngle, -g.startAngle] : [g.startAngle, g.endAngle];
+        if (g.type === 2) part = arcPoints(g.center.x, g.center.y, g.radius, a, b);
+        else { const { x: mx, y: my } = g.end, k = g.lengthOfMinorAxis; part = arcPoints(0, 0, 1, a, b).map(([c, s]) => [g.center.x + mx * c - my * k * s, g.center.y + my * c + mx * k * s]); }
+        if (cw) part.reverse();
+      }
+      if (g.type === 4) part = splinePoints(g.degree, g.knots, g.controlPoints ?? [], null);
+      // edges are not always stored in the direction they are walked
+      if (pts.length && part.length) { const q = pts.at(-1), d = (p) => Math.hypot(p[0] - q[0], p[1] - q[1]); if (d(part.at(-1)) < d(part[0])) part.reverse(); }
+      pts.push(...part);
+    }
+    if (pts.length > 2) rings.push(pts);
+  }
+  return isFlipped(e) ? rings.map((r) => r.map(([x, y]) => [-x, y])) : rings;
+}
+
+// Text without the formatting codes of MTEXT
+const plainText = (t) => String(t ?? '').replace(/\\S([^;]*?)[\^#/]([^;]*);/g, ' $1/$2').replace(/\\[ACcFfHhQTWp][^;]*;/g, '').replace(/\\[LlOoKk]/g, '').replace(/\\P|\\X/g, ' ').replace(/[{}]/g, '').replace(/%%[cdp]/gi, '').trim();
+
+// A straight dimension: how long it is in the drawing, and what is written on it
+function dimension(e, blocks) {
+  if (((e.dimensionType ?? 0) & 7) > 1) return null; // angles, radii
+  const a = e.subDefinitionPoint1 ?? e.linearOrAngularPoint1, b = e.subDefinitionPoint2 ?? e.linearOrAngularPoint2;
+  if (!a || !b) return null;
+  let length = Math.hypot(b.x - a.x, b.y - a.y);
+  if (((e.dimensionType ?? 0) & 7) === 0) { const r = e.rotationAngle ?? ((e.angle ?? 0) * Math.PI) / 180; length = Math.abs((b.x - a.x) * Math.cos(r) + (b.y - a.y) * Math.sin(r)); }
+  if (!(length > 0)) return null;
+  const drawn = () => { const t = blocks.get(e.block ?? e.name)?.entities.find((q) => q.type === 'MTEXT' || q.type === 'TEXT'); return plainText(t?.text?.text ?? t?.text); };
+  const own = plainText(e.text);
+  return { length, text: own && !own.includes('<>') ? own : drawn(), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
 function polyface(e) {
   const face = (v) => [v.faceA ?? v.polyfaceIndex0, v.faceB ?? v.polyfaceIndex1, v.faceC ?? v.polyfaceIndex2, v.faceD ?? v.polyfaceIndex3];
   const pos = e.vertices.filter((v) => !face(v).some(Boolean));
@@ -164,7 +205,7 @@ function compose(P, C) {
 }
 
 function buildDrawing({ entities, blocks, layerInfo, insunits }) {
-  const paths = [], faces = [], skipped = {}, layers = new Map();
+  const paths = [], faces = [], fills = [], dimensions = [], skipped = {}, layers = new Map();
   const layer = (name) => {
     if (!layers.has(name)) layers.set(name, { name, count: 0, visible: layerInfo.get(name)?.visible ?? true, color: layerInfo.get(name)?.color ?? 0 });
     return layers.get(name);
@@ -192,6 +233,18 @@ function buildDrawing({ entities, blocks, layerInfo, insunits }) {
         }
         continue;
       }
+      if (e.type === 'DIMENSION') {
+        const d = dimension(e, blocks);
+        if (d) { const [x, y] = apply(T, d.x, d.y); dimensions.push({ text: d.text, x, y, length: d.length * Math.sqrt(Math.abs(T.m[0] * T.m[3] - T.m[1] * T.m[2])) }); }
+        continue;
+      }
+      if (e.type === 'HATCH') {
+        try {
+          const rings = hatchRings(e).map((r) => r.map(([x, y]) => apply(T, x, y))).filter((r) => r.every((p) => p.every(Number.isFinite)));
+          if (rings.length) { fills.push({ layer: name, rings, block: group?.name ?? null }); layer(name).count++; }
+        } catch { skip('HATCH'); }
+        continue;
+      }
       if (IGNORED.has(e.type)) continue;
       let g = null;
       try { g = entityToGeometry(e); } catch { /* damaged entity: counted below */ }
@@ -209,7 +262,7 @@ function buildDrawing({ entities, blocks, layerInfo, insunits }) {
     }
   };
   visit(entities, IDENTITY, null, 0);
-  return { paths, faces, layers: [...layers.values()], skipped, metresPerUnit: UNIT_METRES[insunits] ?? null };
+  return { paths, faces, fills, dimensions, layers: [...layers.values()], skipped, metresPerUnit: UNIT_METRES[insunits] ?? null };
 }
 
 export function drawingFromDxf(dxf) {
