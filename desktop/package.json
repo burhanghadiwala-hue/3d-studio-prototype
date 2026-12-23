@@ -1,0 +1,35 @@
+{
+  "name": "3d-studio-desktop",
+  "productName": "3D Studio",
+  "version": "1.0.0",
+  "description": "Turns pictures, PDFs and CAD files into 3D models",
+  "author": "the 3D Studio authors",
+  "license": "GPL-3.0-only",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "app": "cd .. && npx vite build --outDir desktop/app --emptyOutDir",
+    "start": "npm run app && electron .",
+    "windows": "npm run app && electron-builder --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.github.burhanghadiwala-hue.3dstudio",
+    "files": ["main.cjs", "app/**/*"],
+    "electronLanguages": ["en-US"],
+    "directories": { "output": "release", "buildResources": "." },
+    "win": { "icon": "../public/icons/icon-512.png" },
+    "nsis": {
+      "artifactName": "3D-Studio-Setup-${version}.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "license": "../LICENSE"
+    }
+  }
+}
