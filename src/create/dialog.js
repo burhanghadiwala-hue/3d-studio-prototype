@@ -2,15 +2,17 @@
 import { openSource, CREATE_ACCEPT } from './sources.js';
 import { estimateDepth } from './depth.js';
 import { cutOutObject, photoTo3D, cancelPhotoJob } from './photo3d.js';
+import { scanPlan, cancelPlanScan } from './planscan.js';
 import { CUTOUT, SHAPE, megabytes, isSaved } from './models.js';
 import { pointInShape, bounds } from './shapes.js';
-import { MODES, DEFAULTS, guessMode, guessRoles, guessUnit, guessPictureScale, drawingFrame, computeOutlines, nativeSize, buildModel, savedCut, saveCut, croppedPicture, objectPicture } from './model.js';
+import { MODES, DEFAULTS, guessMode, guessRoles, guessUnit, guessPictureScale, planBoxes, drawingFrame, computeOutlines, nativeSize, buildModel, savedCut, saveCut, savedScan, saveScan, croppedPicture, objectPicture } from './model.js';
 
 const UNITS = [['Millimetres', 0.001], ['Centimetres', 0.01], ['Metres', 1], ['Inches', 0.0254], ['Feet', 0.3048]];
 // The photo models come from another site, which the self-contained build must not use
 const PHOTO_AI = !import.meta.env.VITE_BUNDLED_MODEL;
 // phones and small computers rarely have the memory for the large model, so do not suggest it there
 const smallDevice = () => navigator.deviceMemory < 4 || /Android|iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const READ = new Set(['read', 'rooms', 'areas', 'dimensions', 'note']);
 const round = (v, d = 2) => +v.toFixed(d);
 
 const HTML = `
@@ -86,9 +88,9 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
   }
 
   function start(src) {
-    cancelPhotoJob();
+    cancelPhotoJob(); cancelPlanScan();
     source = src;
-    s = { ...DEFAULTS, erased: [], openingEdits: [], mode: guessMode(src) };
+    s = { ...DEFAULTS, erased: [], openingEdits: [], mode: src.mode ?? guessMode(src) };
     if (s.mode === 'full' && (!PHOTO_AI || smallDevice())) s.mode = 'solid';
     checkSaved();
     if (src.type === 'drawing') {
@@ -98,10 +100,12 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
       s.unit = src.scale.unit;
       s.roles = guessRoles(src.drawing.layers);
       if (!Object.values(s.roles).includes('wall')) for (const l of src.drawing.layers) if (l.visible) s.roles[l.name] = 'wall';
+      src.walls = new Set(Object.keys(s.roles).filter((l) => s.roles[l] === 'wall'));
+      src.plans = s.mode === 'layout' ? planBoxes(src, s.unit) : [];
+      if (src.plans.length > 1) { s.plan = 0; s.crop = src.plans[0]; }
       // small drawings are parts, not buildings
       if (s.mode === 'layout' && Math.max(src.frame.w, src.frame.h) * s.unit < 1.5) s.mode = 'part';
     } else { src.scale ??= { from: 'guess' }; s.metresPerPx = src.scale.metresPerPx ?? 12 / src.image.width; }
-    if (src.kind === 'image' && s.mode === 'layout') { src.scale = guessPictureScale(src, s); s.metresPerPx = src.scale.metresPerPx; }
     $('cr-drop').classList.add('hidden');
     $('cr-work').classList.remove('hidden');
     $('cr-other').classList.remove('hidden');
@@ -113,7 +117,7 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
   }
 
   function reset() {
-    cancelPhotoJob();
+    cancelPhotoJob(); cancelPlanScan();
     source = null; out = null;
     $('cr-work').classList.add('hidden');
     $('cr-other').classList.add('hidden');
@@ -135,8 +139,9 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
     status('Detecting…');
     $('cr-create').disabled = true;
     clearTimeout(timer);
-    timer = setTimeout(() => {
+    timer = setTimeout(async () => {
       try {
+        if (needsScan() && !await readPlanPicture()) return;
         out = computeOutlines(source, s);
         describe();
         syncControls();
@@ -145,12 +150,40 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
     }, 120);
   }
 
+  // Pictures of plans are read by the plan network; PDFs with real lines do not need it
+  const needsScan = () => source.type === 'raster' && s.mode === 'layout' && s.smart && s.wallStyle === 'auto' && !(s.exact && source.vector) && !savedScan(source, s);
+  async function readPlanPicture() {
+    const src = source, settings = s, key = JSON.stringify(s.crop), started = performance.now();
+    let text = 'Reading the plan…';
+    const show = () => status(`${text} ${Math.round((performance.now() - started) / 1000)} s`), clock = setInterval(show, 1000);
+    show(); out = null; draw();
+    const same = () => src === source && settings === s && s.mode === 'layout' && key === JSON.stringify(s.crop);
+    try {
+      const scan = await scanPlan(croppedPicture(src, s), (stage) => { text = stage === 'text' ? 'Reading the dimensions…' : 'Finding walls, doors and windows…'; show(); });
+      saveScan(src, { crop: JSON.parse(key) }, scan);
+      if (!same()) return false;
+      // written sizes beat estimates, and nothing beats what the user set
+      if (src.scale?.from !== 'you' && scan.scale && !(READ.has(src.scale?.from) && (src.kind === 'pdf' || !READ.has(scan.scale.from)))) { src.scale = scan.scale; s.metresPerPx = scan.scale.metresPerPx; }
+    } catch (err) {
+      if (err.cancelled || !same()) return false;
+      console.error('Plan reader:', err);
+      s.smart = false; // fall back to following the lines
+    } finally { clearInterval(clock); }
+    if (src.kind === 'image' && (src.scale?.from ?? 'guess') === 'guess') { src.scale = guessPictureScale(src, s); s.metresPerPx = src.scale.metresPerPx; }
+    renderControls();
+    return true;
+  }
+
   // How far the size can be trusted, in words
   function scaleNote() {
     const c = source.scale, pct = (v) => `${round(Math.max(v * 100, 0.1), 1)}%`, unit = (u) => UNITS.find(([, v]) => v === u)?.[0].toLowerCase() ?? 'a custom unit';
     switch (c?.from) {
       case 'you': return ['Scale set by you.', true];
       case 'dimensions': return [`Scale read from ${c.count} dimension${c.count > 1 ? 's' : ''} on the drawing${c.count > 1 ? `, which agree within ${pct(c.spread)}` : '. Check it against one more'}.`, c.count > 1];
+      case 'written': return [`Drawing units are ${unit(c.unit)}, confirmed by ${c.count} dimension${c.count > 1 ? 's' : ''} in the file.${c.saved && c.saved !== c.unit ? ` The file itself says ${unit(c.saved)}, which does not fit.` : ''}${c.wrong?.length ? ` ${c.wrong.length} dimension${c.wrong.length > 1 ? 's do' : ' does'} not match what is drawn (for example “${c.wrong[0].text}” is drawn as ${round(c.wrong[0].length * c.unit, 3)} m), so check there.` : ''}`, !c.wrong?.length];
+      case 'read': return [`Scale read from ${c.count} dimensions written on the picture, which agree with each other. Check one length to be sure.`, true];
+      case 'rooms': return [`Scale worked out from ${c.count} room sizes written on the picture. Check one length to be sure.`, true];
+      case 'areas': return [`Scale worked out from ${c.count} room areas (m²) written on the picture, so expect a few percent of error. Use “Set scale” for exact sizes.`, false];
       case 'note': return [`Scale 1:${round(c.note, 1)} read from the drawing. This is only right if the PDF was not resized.`, false];
       case 'checked': return [`Drawing units are ${unit(c.unit)}, and door widths confirm it.`, true];
       case 'file': return [`Drawing units are ${unit(c.unit)}, as saved in the file. Check one length to be sure.`, false];
@@ -166,7 +199,7 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
     else if (s.mode === 'faces') text = `${source.drawing.faces.length} faces found in the drawing.`;
     else if (!n) text = s.mode === 'layout' ? 'No walls found. Change the wall style or line darkness, or crop to the plan.' : 'No object found. Adjust the background setting, or crop closer.';
     else if (s.mode === 'layout') {
-      const style = { solid: 'filled walls', double: 'double-line walls', single: 'single-line walls' }[out.style];
+      const style = { read: 'walls', solid: 'filled walls', double: 'double-line walls', single: 'single-line walls' }[out.style];
       const area = out.floor?.length ? out.R.area(out.floor.map((f) => out.R.toInt(f.outer))) : 0;
       const count = (t) => out.openings?.filter((o) => o.type === t).length ?? 0, many = (c, w) => `${c} ${w}${c === 1 ? '' : 's'}`;
       const found = [style, count('door') && many(count('door'), 'door'), count('window') && many(count('window'), 'window'), out.objects?.length && many(out.objects.length, 'furniture item')].filter(Boolean);
@@ -245,6 +278,10 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
     }
 
     const scale = [];
+    if (layout && source.plans?.length > 1) {
+      const pick = choice('Show', [...source.plans.map((p, i) => [`Drawing ${i + 1}: ${round((p.x1 - p.x0) * s.unit, 1)} × ${round((p.y1 - p.y0) * s.unit, 1)} m${p.doors ? `, ${p.doors} doors` : ''}`, i]), ['Everything in the file', -1]], () => s.plan, (v) => { s.plan = +v; s.crop = source.plans[s.plan] ?? null; s.erased = []; s.openingEdits = []; fit(); renderControls(); });
+      list.push(section('Which drawing?', pick, el('p', { className: 'hint', textContent: `This file holds ${source.plans.length} separate drawings. Build one floor at a time.` })));
+    }
     if (source.type === 'drawing') {
       const known = UNITS.some(([, v]) => v === s.unit);
       scale.push(choice('Drawing units', known ? UNITS : [...UNITS, ['Custom', s.unit]], () => s.unit, (v) => { s.unit = +v; s.size = null; source.scale = { from: 'you' }; renderControls(); }));
@@ -261,11 +298,12 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
     if (layout) {
       list.push(section('Walls',
         source.vector && check('Use the exact lines in the PDF', () => s.exact, (v) => { s.exact = v; }),
+        raster && !(s.exact && source.vector) && check('Read the plan with AI', () => s.smart, (v) => { s.smart = v; }),
         choice('Drawn as', [['Detect for me', 'auto'], ['Filled in', 'solid'], ['Two lines', 'double'], ['One line', 'single']], () => s.wallStyle, (v) => { s.wallStyle = v; }),
         slider('Height', { min: 0.2, max: 6, step: 0.05, get: () => s.wallHeight, set: (v) => { s.wallHeight = v; }, show: (v) => `${v.toFixed(2)} m` }),
-        slider('Thickest wall', { min: 0.1, max: 0.8, step: 0.05, get: () => s.maxWall, set: (v) => { s.maxWall = v; }, show: (v) => `${Math.round(v * 100)} cm` }),
-        slider('One-line wall thickness', { min: 0.05, max: 0.5, step: 0.01, get: () => s.thickness, set: (v) => { s.thickness = v; }, show: (v) => `${Math.round(v * 100)} cm` }),
-        raster && slider('Line darkness', { min: 0.05, max: 0.95, step: 0.01, get: () => s.threshold ?? out?.autoThreshold ?? 0.5, set: (v) => { s.threshold = v; }, show: (v) => `${Math.round(v * 100)}%` }),
+        out?.style !== 'read' && slider('Thickest wall', { min: 0.1, max: 0.8, step: 0.05, get: () => s.maxWall, set: (v) => { s.maxWall = v; }, show: (v) => `${Math.round(v * 100)} cm` }),
+        out?.style !== 'read' && slider('One-line wall thickness', { min: 0.05, max: 0.5, step: 0.01, get: () => s.thickness, set: (v) => { s.thickness = v; }, show: (v) => `${Math.round(v * 100)} cm` }),
+        raster && out?.style !== 'read' && slider('Line darkness', { min: 0.05, max: 0.95, step: 0.01, get: () => s.threshold ?? out?.autoThreshold ?? 0.5, set: (v) => { s.threshold = v; }, show: (v) => `${Math.round(v * 100)}%` }),
         choice('Floor', [...(raster ? [['Show the drawing', 'drawing'], ['Wood', 'wood']] : [['Wood', 'drawing']]), ['No floor', 'none']], () => s.floor, (v) => { s.floor = v; })));
       const metres = (label, key, min, max) => slider(label, { min, max, step: 0.05, get: () => s[key], set: (v) => { s[key] = v; }, show: (v) => `${v.toFixed(2)} m` });
       list.push(section('Doors and windows',
@@ -315,9 +353,10 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
         layout && slider('Furniture height', { min: 0.1, max: 3, step: 0.05, get: () => s.objectHeight, set: (v) => { s.objectHeight = v; }, show: (v) => `${v.toFixed(2)} m` }),
         ...source.drawing.layers.toSorted((a, b) => a.name.localeCompare(b.name)).map((l) => choice(l.name, roles, () => (!layout && s.roles[l.name] === 'object' ? 'wall' : s.roles[l.name]), (v) => { s.roles[l.name] = v; }))));
     }
-    if (s.crop || s.erased.length || s.openingEdits.length) {
+    const planCrop = source.plans?.[s.plan] ?? null;
+    if (s.crop !== planCrop || s.erased.length || s.openingEdits.length) {
       const b = el('button', { type: 'button', textContent: 'Undo my edits' });
-      b.addEventListener('click', () => { s.crop = null; s.erased = []; s.openingEdits = []; update(true); });
+      b.addEventListener('click', () => { s.crop = planCrop; s.erased = []; s.openingEdits = []; update(true); });
       list.push(section('Edits', b));
     }
     const top = box.scrollTop;
@@ -328,6 +367,7 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
   // --- preview --------------------------------------------------------------------
   const extent = () => (source.type === 'raster'
     ? { x: 0, y: 0, w: source.image.width, h: source.image.height }
+    : s.crop && s.crop === source.plans?.[s.plan] ? { x: s.crop.x0, y: s.crop.y0, w: s.crop.x1 - s.crop.x0, h: s.crop.y1 - s.crop.y0 }
     : { x: source.frame.x0, y: -source.frame.y1, w: source.frame.w, h: source.frame.h });
   const toScreen = (x, y) => [x * view.k + view.x, y * view.k + view.y];
   const toViewPt = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left - view.x) / view.k, (e.clientY - r.top - view.y) / view.k]; };
@@ -364,6 +404,12 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
           p.pts.forEach(([x, y], i) => ctx[i ? 'lineTo' : 'moveTo'](...toScreen(x, -y)));
           if (p.closed) ctx.closePath();
         }
+        ctx.stroke();
+        ctx.fillStyle = role === 'wall' ? 'rgba(35,38,46,0.35)' : 'rgba(120,125,140,0.18)';
+        ctx.beginPath();
+        for (const f of source.drawing.fills) if (s.roles[f.layer] === role && source.visible.has(f.layer)) for (const r of f.rings) { r.forEach(([x, y], i) => ctx[i ? 'lineTo' : 'moveTo'](...toScreen(x, -y))); ctx.closePath(); }
+        ctx.fill('evenodd');
+        ctx.beginPath();
         for (const f of source.drawing.faces) {
           if (s.roles[f.layer] !== role) continue;
           f.pts.forEach(([x, y], i) => ctx[i ? 'lineTo' : 'moveTo'](...toScreen(x, -y)));
@@ -552,7 +598,7 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
     await onModel({ parts: [{ geometry, slot: 0 }], slots: [{ name: 'Photo', photo: true }], canvas: src.full.canvas, name: fileName });
     dialog.close();
   });
-  dialog.addEventListener('close', cancelPhotoJob);
+  dialog.addEventListener('close', () => { cancelPhotoJob(); cancelPlanScan(); });
 
   // --- wiring ----------------------------------------------------------------------
   async function create() {
@@ -582,7 +628,7 @@ export function setupCreateDialog({ dialog, unwrap, onModel, onSolids, onError }
 
   return {
     open,
-    show: () => { dialog.showModal(); if (source) { resize(); draw(); describe(); } },
+    show: () => { dialog.showModal(); if (source) { resize(); if (out) { draw(); describe(); } else update(); } },
     get state() { return { source, settings: s, out }; },
   };
 }

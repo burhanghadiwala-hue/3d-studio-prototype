@@ -5,6 +5,7 @@
 import { BASE } from '../base.js';
 import { pdfVectors } from './pdfvector.js';
 import { planScale } from './scale.js';
+import { guessMode } from './model.js';
 
 const KINDS = {
   dwg: 'dwg', dxf: 'dxf', step: 'step', stp: 'step', iges: 'iges', igs: 'iges', brep: 'brep', brp: 'brep',
@@ -14,7 +15,7 @@ export const extensionOf = (file) => file.name.split('.').pop().toLowerCase();
 export const canCreateFrom = (file) => extensionOf(file) in KINDS || file.type.startsWith('image/');
 export const CREATE_ACCEPT = Object.keys(KINDS).map((k) => '.' + k).join(',');
 
-const MAX_SIDE = { image: 2000, pdf: 3200 };
+const MAX_SIDE = { image: 2000, plan: 3200, pdf: 3200 }; // plans keep more detail so that small dimensions stay readable
 
 function readCad(file, kind) {
   return file.arrayBuffer().then((buffer) => new Promise((resolve, reject) => {
@@ -40,11 +41,15 @@ async function readImage(file) {
     await img.decode().catch(() => { throw new Error('This picture format can’t be opened by your browser. Convert it to JPG or PNG (iPhone HEIC photos need converting too).'); });
     const w0 = img.naturalWidth || 1600, h0 = img.naturalHeight || 1200;
     const vector = extensionOf(file) === 'svg';
-    const s = vector ? MAX_SIDE.image / Math.max(w0, h0) : Math.min(1, MAX_SIDE.image / Math.max(w0, h0));
-    const { canvas, ctx } = newCanvas(Math.max(1, Math.round(w0 * s)), Math.max(1, Math.round(h0 * s)));
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    return { type: 'raster', kind: 'image', canvas, image: ctx.getImageData(0, 0, canvas.width, canvas.height) };
+    const at = (side) => {
+      const s = vector ? side / Math.max(w0, h0) : Math.min(1, side / Math.max(w0, h0));
+      const { canvas, ctx } = newCanvas(Math.max(1, Math.round(w0 * s)), Math.max(1, Math.round(h0 * s)));
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return { type: 'raster', kind: 'image', canvas, image: ctx.getImageData(0, 0, canvas.width, canvas.height) };
+    };
+    const source = at(MAX_SIDE.image), mode = guessMode(source);
+    return { ...(mode === 'layout' && (vector || Math.max(w0, h0) > MAX_SIDE.image) ? at(MAX_SIDE.plan) : source), mode };
   } finally { URL.revokeObjectURL(url); }
 }
 
@@ -92,7 +97,7 @@ export async function openSource(file) {
   if (kind === 'pdf') return openPdf(file);
   if (kind === 'dwg' || kind === 'dxf') {
     const drawing = await readCad(file, kind);
-    if (!drawing.paths.length && !drawing.faces.length) {
+    if (!drawing.paths.length && !drawing.faces.length && !drawing.fills.length) {
       const solids = (drawing.skipped['3DSOLID'] || 0) + (drawing.skipped.BODY || 0) + (drawing.skipped.REGION || 0) + (drawing.skipped.SURFACE || 0);
       throw new Error(solids ? 'This drawing only contains AutoCAD 3D solids, which are stored in a closed format. In your CAD program, export it as STEP and open that instead.' : 'No lines or shapes were found in this drawing.');
     }
