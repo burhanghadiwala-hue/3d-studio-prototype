@@ -3,6 +3,8 @@
 //   drawing: { type: 'drawing', drawing }                     DWG / DXF line work
 //   solids:  { type: 'solids', meshes }                       STEP / IGES / BREP, already 3D
 import { BASE } from '../base.js';
+import { pdfVectors } from './pdfvector.js';
+import { planScale } from './scale.js';
 
 const KINDS = {
   dwg: 'dwg', dxf: 'dxf', step: 'step', stp: 'step', iges: 'iges', igs: 'iges', brep: 'brep', brp: 'brep',
@@ -56,6 +58,18 @@ async function openPdf(file) {
   } catch (err) {
     throw new Error(err?.name === 'PasswordException' ? 'This PDF is password protected. Remove the password and try again.' : 'This PDF could not be opened. It may be damaged.');
   }
+  const readContent = async (page, viewport) => {
+    const [content, ops, layers] = await Promise.all([page.getTextContent(), page.getOperatorList(), doc.getOptionalContentConfig()]);
+    const [a, b, c, d, e, f] = viewport.transform;
+    const texts = content.items.filter((t) => t.str?.trim()).map((t) => {
+      const [ta, tb, tc, td, x, y] = t.transform;
+      const dir = [a * ta + c * tb, b * ta + d * tb], up = [a * tc + c * td, b * tc + d * td];
+      const l = Math.hypot(...dir) || 1, height = Math.hypot(...up), width = t.width * viewport.scale;
+      const p = [a * x + c * y + e, b * x + d * y + f];
+      return { str: t.str, angle: Math.atan2(dir[1], dir[0]), width, height, x: p[0] + (dir[0] / l) * width / 2 + (up[0] * 0.35), y: p[1] + (dir[1] / l) * width / 2 + (up[1] * 0.35) };
+    });
+    return { texts, vector: pdfVectors(ops, pdfjs.OPS, viewport.transform, (g) => layers.isVisible(g)) };
+  };
   const renderPage = async (n) => {
     const page = await doc.getPage(n);
     const base = page.getViewport({ scale: 1 });
@@ -65,7 +79,9 @@ async function openPdf(file) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvas, canvasContext: ctx, viewport }).promise;
     // a PDF point is 1/72 inch, so the paper size is known
-    return { type: 'raster', kind: 'pdf', canvas, image: ctx.getImageData(0, 0, canvas.width, canvas.height), paperMetresPerPx: ((base.width / 72) * 0.0254) / canvas.width, page: n, pages: doc.numPages, renderPage };
+    const paper = ((base.width / 72) * 0.0254) / canvas.width;
+    const { texts, vector } = await readContent(page, viewport).catch((err) => { console.warn('Exact lines could not be read, using the picture', err); return { texts: [], vector: null }; });
+    return { vector, scale: planScale({ texts, lines: vector?.lines ?? [], paper }), type: 'raster', kind: 'pdf', canvas, image: ctx.getImageData(0, 0, canvas.width, canvas.height), paperMetresPerPx: paper, page: n, pages: doc.numPages, renderPage };
   };
   return renderPage(1);
 }

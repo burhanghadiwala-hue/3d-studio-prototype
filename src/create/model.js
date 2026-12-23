@@ -1,7 +1,9 @@
 // The Create 3D pipeline without any UI: source + settings -> outlines -> geometry.
 import { traceField, otsu, inkField, backgroundDistance, silhouetteField, boxBlur, luminance } from './trace.js';
 import { Region, findWalls, findFloor, chainLoops, bounds, pointInShape } from './shapes.js';
-import { extrudeUp, floorSlab, extrudePart, revolve, inflate, relief, facesGeometry } from './build.js';
+import { findOpenings } from './openings.js';
+import { scaleFromDoors, quarterArc } from './scale.js';
+import { openingParts, extrudeUp, floorSlab, extrudePart, revolve, inflate, relief, facesGeometry } from './build.js';
 
 export const MODES = {
   layout: { label: 'Layout', hint: 'Floor plan or site layout. Walls are found and raised to height.' },
@@ -17,10 +19,12 @@ export const DEFAULTS = {
   threshold: null, tolerance: null, keepHoles: false,
   metresPerPx: null, unit: null, size: null,
   wallStyle: 'auto', wallHeight: 2.7, thickness: 0.12, maxWall: 0.35, objectHeight: 0.75, floor: 'drawing',
+  exact: true, openings: true, openingEdits: [], doorHeight: 2.1, sill: 0.9, windowTop: 2.1, doorPanels: true,
   roles: {}, depth: 0.1, bevel: true, axis: 'centre', fullness: 1, reliefHeight: 0.12, smooth: 0.008, invert: false, aiDepth: false,
 };
 
 const WALLS = /wall|mur|wand|muro|pared|parede|muur|vegg|стен/i;
+const NOTES = /dim|text|txt|anno|note|title|border|hatch|patt|grid|axis|axes|cent(er|re)|defpoint|viewport|vport/i;
 const FURNITURE = /furn|möbel|mobel|meuble|mueble|mobili|sanit|fixture|equip|casework|millwork|kitchen/i;
 const NOT_WALLS = /dim|text|txt|anno|note|title|border|frame|hatch|patt|grid|axis|axes|defpoint|door|dr\b|window|glaz|stair|furn|sanit|fixture|equip|elec|light|plumb|hvac|landsc|tree|symbol|viewport|vport|ceil|roof/i;
 
@@ -54,16 +58,20 @@ export function guessMode(source) {
 
 // A plain picture carries no scale. Try typical building sizes and keep the one at which
 // the lines read as the most wall, i.e. where wall thicknesses come out realistic.
+// Door widths vary much less than wall thicknesses, so they decide when doors with a swing are found.
 export function guessPictureScale(source, s) {
   const W = source.image.width;
-  let best = 0, width = 12;
+  let best = 0, width = 12, swings = [];
   for (const w of [8, 12, 18, 27, 40, 60]) {
     const m = w / W, o = computeOutlines(source, { ...s, metresPerPx: m, floor: 'none' });
+    const doors = (o.openings ?? []).filter((q) => q.type === 'door' && q.swing).map((q) => q.width / m);
+    if (doors.length > swings.length) swings = doors;
     if (o.style === 'single') continue;
     const area = Math.abs(o.R.area(o.main.flatMap((q) => [q.outer, ...q.holes]).map((r) => o.R.toInt(r)))) / (m * m);
     if (area > best * 1.1) { best = area; width = w; }
   }
-  return width / W;
+  if (swings.length) return { metresPerPx: 0.88 / swings.sort((x, y) => x - y)[swings.length >> 1], from: 'doors', count: swings.length };
+  return { metresPerPx: width / W, from: 'guess' };
 }
 
 // Drawings can have stray items far away; centre and frame on where most of the content is.
@@ -76,10 +84,17 @@ export function drawingFrame(drawing) {
   return { ...f, cx: (f.x0 + f.x1) / 2, cy: (f.y0 + f.y1) / 2, w: Math.max(f.x1 - f.x0, 1e-6), h: Math.max(f.y1 - f.y0, 1e-6) };
 }
 
+// The unit saved in a drawing is often wrong, so check it against the width of the doors.
 export function guessUnit(source, frame) {
-  if (source.drawing.metresPerUnit) return source.drawing.metresPerUnit;
+  const saved = source.drawing.metresPerUnit, candidates = [0.001, 0.01, 1, 0.0254, 0.3048];
+  const doors = scaleFromDoors(source.drawing.paths, saved ? [saved, ...candidates] : candidates);
+  if (doors && doors.k !== saved) {
+    const own = saved && scaleFromDoors(source.drawing.paths, [saved]);
+    if (!own) return { unit: doors.k, from: 'doors', count: doors.count, saved };
+  }
+  if (saved) return { unit: saved, from: doors ? 'checked' : 'file', count: doors?.count };
   const s = Math.max(frame.w, frame.h);
-  return s > 2000 ? 0.001 : s > 200 ? 0.01 : 1;
+  return { unit: s > 2000 ? 0.001 : s > 200 ? 0.01 : 1, from: 'guess' };
 }
 
 function cropped(image, crop) {
@@ -125,10 +140,20 @@ export function computeOutlines(source, s) {
     const [a, b] = [toWorld(Math.max(0, c.x0), Math.min(H, c.y1)), toWorld(Math.min(W, c.x1), Math.max(0, c.y0))];
     return { ...base, main: [{ outer: [a, [b[0], a[1]], b, [a[0], b[1]]], holes: [] }], hidden: [] };
   }
+  if (layout && s.exact && source.vector) return { ...base, ...vectorLayout(R, source, s, toWorld, m) };
   if (layout) {
     const p = prepared(source, s, 'ink');
     const rings = traceField(p.field, p.w, p.h, s.threshold ?? p.auto).map((r) => r.map(([x, y]) => toWorld(x + p.ox, y + p.oy)));
-    return { ...base, ...layoutOutlines(R, { ink: R.fromRings(rings), inkWidth: 1.5 * m }, [], s, toWorld), autoThreshold: p.auto };
+    const ink = R.fromRings(rings);
+    // door swings are often fainter than walls, so look for them in the picture itself
+    const at = (x, y) => {
+      const px = Math.floor(x / m + W / 2) - p.ox, py = Math.floor(H / 2 - y / m) - p.oy;
+      for (let j = Math.max(0, py - 1); j <= Math.min(p.h - 1, py + 1); j++) for (let i = Math.max(0, px - 1); i <= Math.min(p.w - 1, px + 1); i++) if (p.field[j * p.w + i] > 0.12) return true;
+      return false;
+    };
+    // measure how thick the lines are, so walls end at the middle of their outline
+    const inkWidth = Math.min(8 * m, Math.max(m, R.lineWidth(R.dropSmall(ink, 0.4))));
+    return { ...base, ...layoutOutlines(R, { ink, inkWidth, drawn: { pixels: { at, cell: m } }, tolerance: 1.6 * m }, [], s, toWorld), autoThreshold: p.auto };
   }
   const p = prepared(source, s, 'bg');
   const field = silhouetteField(p.bg, p.w, p.h, s.tolerance ?? p.bg.auto, s.keepHoles);
@@ -147,13 +172,48 @@ function erase(shapes, s, toWorld) {
   return { main: shapes.filter((q) => !gone(q)), hidden: shapes.filter(gone) };
 }
 
+// Door swings are not part of the wall they touch
+const notSwing = (l) => { const q = quarterArc(l); return q < 0.4 || q > 1.6; };
+
+// Walls from the exact lines stored in a PDF
+function vectorLayout(R, source, s, toWorld, m) {
+  const c = s.crop, world = (pts) => pts.map(([x, y]) => toWorld(x, y));
+  const inCrop = (pts) => {
+    if (!c) return true;
+    const b = bounds([pts]), x = (b.x0 + b.x1) / 2, y = (b.y0 + b.y1) / 2;
+    return x >= c.x0 && x <= c.x1 && y >= c.y0 && y <= c.y1;
+  };
+  const lines = source.vector.lines.filter((l) => inCrop(l.pts)).map((l) => ({ pts: world(l.pts), closed: l.closed, width: l.width * m }));
+  const inkWidth = 0.004, thick = lines.filter((l) => l.width > 0.05);
+  const areas = source.vector.fills.filter((f) => inCrop(f.flat())).flatMap((f) => R.fromRings(f.map(world)));
+  const solidLines = lines.filter(notSwing);
+  const ink = R.union([...R.strokes(solidLines, inkWidth / 2), ...thick.flatMap((l) => R.strokes([l], l.width / 2)), ...areas]);
+  return layoutOutlines(R, { ink, lines: solidLines, inkWidth, filled: areas.length + thick.length > 0, drawn: { lines } }, [], s, toWorld);
+}
+
 function layoutOutlines(R, ink, objects, s, toWorld) {
   const { style, walls } = findWalls(R, ink, { style: s.wallStyle, thickness: s.thickness, maxWall: s.maxWall, minWall: Math.min(0.06, s.maxWall / 2) });
-  const { main, hidden } = erase(R.shapes(walls, 0.002), s, toWorld);
+  const cut = s.openings ? findOpenings(R, walls, { drawn: ink.drawn, inkPaths: ink.detail ?? ink.ink, style, inkWidth: ink.inkWidth, maxWall: s.maxWall, tolerance: ink.tolerance }) : { walls, openings: [] };
+  for (const { at, type } of s.openingEdits) {
+    const [x, y] = toWorld(...at), o = cut.openings.find((q) => pointInShape(x, y, q));
+    if (o) Object.assign(o, { type, swing: true });
+  }
+  const { main, hidden } = erase(R.shapes(cut.walls, 0.002), s, toWorld);
   const obj = erase(objects, s, toWorld);
-  const rings = main.flatMap((q) => [q.outer, ...q.holes]).map((r) => R.toInt(r));
-  const floor = s.floor === 'none' ? [] : R.shapes(findFloor(R, rings), 0.002);
-  return { style, main, floor, objects: obj.main, hidden: [...hidden, ...obj.hidden] };
+  const ints = (list) => list.flatMap((q) => [q.outer, ...q.holes]).map((r) => R.toInt(r));
+  const floor = s.floor === 'none' ? [] : R.shapes(findFloor(R, R.union([...ints(main), ...ints(cut.openings.filter((o) => o.type !== 'open'))])), 0.002);
+  return { style, main, floor, objects: obj.main, openings: cut.openings, hidden: [...hidden, ...obj.hidden] };
+}
+
+// Typical heights by what the block or layer is called, in several languages
+const HEIGHTS = [
+  [/wardrobe|closet|cupboard|tall|fridge|refrig|armoire|schrank|armario|placard/i, 2.1], [/shel(f|ves)|book|regal|rack/i, 1.8],
+  [/bed|bett|cama|\blit\b|letto/i, 0.5], [/sofa|couch|canap|settee/i, 0.8], [/chair|stuhl|silla|chaise|stool|sedia/i, 0.85],
+  [/desk|table|tisch|mesa|tavolo/i, 0.75], [/sink|basin|counter|worktop|hob|stove|cook|oven|lavabo|wash/i, 0.9], [/toilet|\bwc\b|bidet/i, 0.4], [/bath|tub|shower/i, 0.55],
+];
+function furniture(R, paths, loops, s) {
+  const byHeight = Map.groupBy(paths, (p) => HEIGHTS.find(([re]) => re.test(p.block ?? '') || re.test(p.layer))?.[1] ?? s.objectHeight);
+  return [...byHeight].flatMap(([height, list]) => R.shapes(R.union(loops(list))).map((q) => ({ ...q, height })));
 }
 
 function drawingOutlines(source, s) {
@@ -165,8 +225,9 @@ function drawingOutlines(source, s) {
     const b = bounds([p.pts]), x = (b.x0 + b.x1) / 2, y = -(b.y0 + b.y1) / 2;
     return x >= s.crop.x0 && x <= s.crop.x1 && y >= s.crop.y0 && y <= s.crop.y1;
   };
-  const take = (role) => drawing.paths.filter((p) => s.roles[p.layer] === role && inCrop(p)).map((p) => ({ closed: p.closed, pts: p.pts.map(([x, y]) => [(x - frame.cx) * u, (y - frame.cy) * u]) }));
-  const lines = take('wall'), others = take('object');
+  const place = (p) => ({ closed: p.closed, block: p.block, layer: p.layer, pts: p.pts.map(([x, y]) => [(x - frame.cx) * u, (y - frame.cy) * u]) });
+  const take = (role) => drawing.paths.filter((p) => s.roles[p.layer] === role && inCrop(p)).map(place);
+  const lines = take('wall').filter((l) => s.mode !== 'layout' || notSwing(l)), others = take('object');
   const b = bounds([...lines, ...others].map((p) => p.pts));
   const extent = Math.max(b.x1 - b.x0, b.y1 - b.y0, Math.abs(b.x0), Math.abs(b.x1), Math.abs(b.y0), Math.abs(b.y1)) || 1;
   const R = new Region(Number.isFinite(extent) ? extent : 1);
@@ -174,9 +235,11 @@ function drawingOutlines(source, s) {
   if (s.mode === 'faces') return { ...base, main: [], hidden: [] };
   const loops = (paths) => R.fromRings(chainLoops(paths, extent * 2e-5));
   if (s.mode === 'layout') {
-    if (!lines.length) return { ...base, main: [], hidden: [], objects: R.shapes(loops(others)), floor: [] };
+    if (!lines.length) return { ...base, main: [], hidden: [], objects: furniture(R, others, loops, s), openings: [], floor: [] };
     const inkWidth = 0.004;
-    return { ...base, ...layoutOutlines(R, { ink: R.strokes(lines, inkWidth / 2), lines, inkWidth }, R.shapes(R.union(loops(others))), s, toWorld) };
+    // doors and windows are usually on their own layers
+    const detail = drawing.paths.filter((p) => s.roles[p.layer] !== 'object' && !NOTES.test(p.layer) && source.visible.has(p.layer) && inCrop(p)).map(place);
+    return { ...base, ...layoutOutlines(R, { ink: R.strokes(lines, inkWidth / 2), lines, inkWidth, drawn: { lines: detail }, detail: R.strokes(detail, inkWidth / 2) }, furniture(R, others, loops, s), s, toWorld) };
   }
   let region = loops([...lines, ...others]);
   if (!region.length) region = R.strokes([...lines, ...others], extent * 0.004); // nothing closed: give the lines a width
@@ -202,12 +265,16 @@ export function buildModel(source, s, o, depthMap = null) {
   if (s.mode === 'layout') {
     const parts = [], slots = [];
     const add = (geometry, slot) => { parts.push({ geometry, slot: slots.length }); slots.push(slot); };
-    if (o.main.length) add(extrudeUp(o.main, s.wallHeight), { name: 'Walls', materialId: 'plastic-white' });
+    const extra = openingParts(o.openings ?? [], s);
+    const addAll = (list, slot) => { if (list.length) { for (const geometry of list) parts.push({ geometry, slot: slots.length }); slots.push(slot); } };
+    addAll([...(o.main.length ? [extrudeUp(o.main, s.wallHeight)] : []), ...extra.walls], { name: 'Walls', materialId: 'plastic-white' });
     if (o.floor.length) {
       const drawn = photo && s.floor === 'drawing';
       add(floorSlab(o.floor, 0.1, drawn ? o.uvAt : null), drawn ? { name: 'Floor', photo: true } : { name: 'Floor', materialId: 'oak' });
     }
-    if (o.objects?.length) add(extrudeUp(o.objects, s.objectHeight), { name: 'Furniture', materialId: 'walnut' });
+    addAll(extra.doors, { name: 'Doors', materialId: 'oak' });
+    addAll(extra.glass, { name: 'Glass', glass: true });
+    addAll((o.objects ?? []).map((q) => extrudeUp([q], q.height ?? s.objectHeight)), { name: 'Furniture', materialId: 'walnut' });
     return { parts, slots };
   }
   const native = nativeSize(o);

@@ -6,6 +6,8 @@ import DxfParser from 'dxf-parser';
 import { drawingFromDxf } from '../src/create/drawing.js';
 import { traceField, ringArea, inkField, otsu, backgroundDistance, silhouetteField } from '../src/create/trace.js';
 import { Region, findWalls, findFloor, chainLoops, bounds, pointInShape } from '../src/create/shapes.js';
+import { readLength, readScaleNote, scaleFromDimensions, quarterArc } from '../src/create/scale.js';
+import { computeOutlines, guessUnit, guessRoles, drawingFrame, buildModel, DEFAULTS } from '../src/create/model.js';
 import { extrudeUp, extrudePart, revolve, inflate, relief } from '../src/create/build.js';
 
 const near = (a, b, rel, msg) => assert.ok(Math.abs(a - b) <= Math.abs(b) * rel, `${msg ?? ''} got ${a}, expected ${b} ±${rel * 100}%`);
@@ -120,4 +122,70 @@ test('reads DXF arcs, bulges, blocks and units, and joins loose lines', () => {
   assert.deepEqual(d.layers.map((l) => l.name), ['part']);
   const R = new Region(100);
   near(R.area(R.fromRings(chainLoops(d.paths, 0.01))), 100 * 50 + (Math.PI * 50 * 50) / 2 - Math.PI * 25, 0.005);
+});
+
+test('reads lengths and scales written on drawings', () => {
+  const eq = (t, v) => near(readLength(t)[0], v, 1e-6, t);
+  eq('3450', 3.45); eq('3,450', 3.45); eq('3.45', 3.45); eq('3,45', 3.45); eq('3.45 m', 3.45); eq('450mm', 0.45); eq('120 cm', 1.2);
+  eq('12\'-6"', 3.81); eq('12\' 6 1/2"', 3.8227); eq("10'", 3.048);
+  for (const t of ['LIVING 41 m²', 'A-101', '12', '']) assert.deepEqual(readLength(t), [], t);
+  assert.equal(readScaleNote('SCALE 1:75'), 75); assert.equal(readScaleNote('1/4" = 1\'-0"'), 48); assert.equal(readScaleNote('12:30'), null);
+});
+
+test('recognises door swings only', () => {
+  const arc = (deg, r = 9) => ({ closed: false, pts: Array.from({ length: 13 }, (_, i) => [r * Math.cos((i / 12) * deg * Math.PI / 180), r * Math.sin((i / 12) * deg * Math.PI / 180)]) });
+  near(quarterArc(arc(90)), 9, 1e-6); assert.equal(quarterArc(arc(180)), 0); assert.equal(quarterArc(arc(40)), 0);
+});
+
+test('dimension lines vote for the scale and a wrong one is outvoted', () => {
+  const lines = [], texts = [], add = (mm, y, label = String(mm)) => { const L = mm / 6.25; lines.push({ pts: [[100, y], [100 + L, y]] }); texts.push({ str: label, x: 100 + L / 2, y: y - 8, angle: 0, width: 30, height: 10 }); };
+  add(14400, 100); add(2000, 200); add(3600, 300); add(5000, 400, '9999'); // typed over by hand
+  const r = scaleFromDimensions(texts, lines, null);
+  near(r.k, 0.00625, 1e-9); assert.equal(r.count, 3);
+  assert.equal(scaleFromDimensions([{ str: '101', x: 0, y: 0, angle: 0, width: 10, height: 10 }], lines, null), null, 'a room number is not a scale');
+});
+
+// 8 x 6 m house in millimetres: two doors, two windows, wrong unit in the file
+function house(unit) {
+  const paths = [], P = (layer, pts, closed = false, block = null) => paths.push({ layer, pts, closed, block });
+  const w = (x, y, a, h) => P('A-WALL', [[x, y], [x + a, y], [x + a, y + h], [x, y + h]], true);
+  w(0, 0, 2000, 200); w(2900, 0, 5100, 200); w(0, 200, 200, 5600); w(7800, 200, 200, 5600); w(0, 5800, 8000, 200); w(4000, 200, 100, 2000); w(4000, 3100, 100, 2700);
+  for (const [x, y] of [[2000, 200], [4100, 2200]]) { P('A-DOOR', [[x, y], [x, y + 900]]); P('A-DOOR', Array.from({ length: 13 }, (_, i) => [x + 900 * Math.cos((i / 24) * Math.PI), y + 900 * Math.sin((i / 24) * Math.PI)])); }
+  for (const x of [1000, 5500]) { P('A-GLAZ', [[x, 5900], [x + 1200, 5900]]); P('A-GLAZ', [[x, 5800], [x, 6000]]); P('A-GLAZ', [[x + 1200, 5800], [x + 1200, 6000]]); }
+  P('A-FURN', [[5000, 400], [6800, 400], [6800, 1000], [5000, 1000]], true, 'WARDROBE');
+  const layers = ['A-WALL', 'A-DOOR', 'A-GLAZ', 'A-FURN'].map((name) => ({ name, visible: true }));
+  const source = { type: 'drawing', drawing: { paths, faces: [], layers, skipped: {}, metresPerUnit: unit }, visible: new Set(layers.map((l) => l.name)) };
+  source.frame = drawingFrame(source.drawing);
+  return source;
+}
+
+test('door widths expose a wrong unit in the file, and a right one is kept', () => {
+  const wrong = house(0.0254), right = house(0.001);
+  assert.deepEqual([guessUnit(wrong, wrong.frame).unit, guessUnit(wrong, wrong.frame).from], [0.001, 'doors']);
+  assert.deepEqual([guessUnit(right, right.frame).unit, guessUnit(right, right.frame).from], [0.001, 'checked']);
+});
+
+test('doors, windows and furniture come out at their exact size and height', () => {
+  const source = house(0.001), s = { ...DEFAULTS, mode: 'layout', unit: 0.001, roles: guessRoles(source.drawing.layers) };
+  const o = computeOutlines(source, s);
+  const widths = (t) => o.openings.filter((q) => q.type === t).map((q) => q.width);
+  assert.equal(widths('door').length, 2); assert.equal(widths('window').length, 2); assert.equal(o.openings.length, 4);
+  widths('door').forEach((v) => near(v, 0.9, 0.003)); widths('window').forEach((v) => near(v, 1.2, 0.003));
+  const b = bounds(o.main.map((q) => q.outer));
+  near(b.x1 - b.x0, 8, 0.0005); near(b.y1 - b.y0, 6, 0.0005);
+  assert.equal(o.objects[0].height, 2.1, 'a wardrobe is tall');
+  const m = buildModel(source, s, o), of = (name) => m.parts.filter((p) => m.slots[p.slot].name === name).map((p) => solid(p.geometry));
+  for (const g of m.parts) assert.equal(solid(g.geometry).open, 0, 'every part is closed');
+  const wall = 2 * 0.2 * 8 + 2 * 0.2 * 5.6 - 0.9 * 0.2 + 0.1 * (5.6 - 0.9); // plan area
+  const expected = wall * 2.7 + 0.6 * 0.9 * (0.2 + 0.1) - 2 * 1.2 * 0.2 * 1.2;
+  near(of('Walls').reduce((a, g) => a + g.vol, 0), expected, 0.005, 'wall volume with openings');
+  assert.equal(of('Doors').length, 2); assert.equal(of('Glass').length, 2);
+});
+
+test('a click can change a door into a window or solid wall', () => {
+  const source = house(0.001), f = source.frame, base = { ...DEFAULTS, mode: 'layout', unit: 0.001, roles: guessRoles(source.drawing.layers) };
+  const at = [2450, -100];
+  assert.ok(f);
+  const types = (type) => computeOutlines(source, { ...base, openingEdits: [{ at, type }] }).openings.map((q) => q.type).sort().join();
+  assert.equal(types('window'), 'door,window,window,window'); assert.equal(types('wall'), 'door,wall,window,window');
 });

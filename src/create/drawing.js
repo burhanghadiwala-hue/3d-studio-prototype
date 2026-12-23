@@ -171,7 +171,7 @@ function buildDrawing({ entities, blocks, layerInfo, insunits }) {
   };
   const skip = (t) => { skipped[t] = (skipped[t] || 0) + 1; };
 
-  const visit = (list, T, parentLayer, depth) => {
+  const visit = (list, T, parentLayer, depth, group = null) => {
     for (const e of list ?? []) {
       if (e.isInPaperSpace || e.inPaperSpace || e.visible === false || e.isVisible === false) continue;
       const own = e.layer || '0';
@@ -188,7 +188,7 @@ function buildDrawing({ entities, blocks, layerInfo, insunits }) {
           let M = { m: [c * sx, s * sx, -s * sy, c * sy, p.x + c * ox - s * oy, p.y + s * ox + c * oy], sz, tz: p.z || 0 };
           M = compose(M, { m: [1, 0, 0, 1, -block.base.x, -block.base.y], sz: 1, tz: 0 });
           if (isFlipped(e)) M = compose({ m: [-1, 0, 0, 1, 0, 0], sz: 1, tz: 0 }, M);
-          visit(block.entities, compose(T, M), name, depth + 1);
+          visit(block.entities, compose(T, M), name, depth + 1, group ?? { name: e.name });
         }
         continue;
       }
@@ -199,7 +199,7 @@ function buildDrawing({ entities, blocks, layerInfo, insunits }) {
       if (!g.faces) {
         for (const line of g.multi ?? [g]) {
           const pts = line.pts.map(([x, y]) => apply(T, x, y)).filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
-          if (pts.length > 1) paths.push({ layer: name, closed: line.closed, pts });
+          if (pts.length > 1) paths.push({ layer: name, closed: line.closed, pts, block: group?.name ?? null });
         }
         layer(name).count++;
       } else {
